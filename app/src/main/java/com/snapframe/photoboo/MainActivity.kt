@@ -83,6 +83,7 @@ private fun SnapFrameApp() {
     var countdown by remember { mutableIntStateOf(3) }
     var selectedSlot by remember { mutableStateOf<Int?>(null) }
     var retakeSlot by remember { mutableStateOf<Int?>(null) }
+    var activePhotoSlot by remember { mutableIntStateOf(0) }
 
     fun resetComposition() {
         photos.clear()
@@ -91,6 +92,7 @@ private fun SnapFrameApp() {
         frameLook = FrameLook.Cream
         filmLook = FilmLook.Natural
         selectedStickerId = null
+        activePhotoSlot = 0
     }
 
     LaunchedEffect(Unit) { savedTemplates.addAll(loadSavedTemplates(context)) }
@@ -143,6 +145,8 @@ private fun SnapFrameApp() {
         )
         Screen.Editor -> EditorScreen(
             template = template, photos = photos,
+            activePhotoSlot = activePhotoSlot,
+            onActivePhotoSlotChanged = { activePhotoSlot = it },
             photoPlacements = photoPlacements,
             frameLook = frameLook,
             filmLook = filmLook,
@@ -150,7 +154,7 @@ private fun SnapFrameApp() {
             selectedStickerId = selectedStickerId,
             onBack = { screen = Screen.Camera },
             onReplace = { slot -> selectedSlot = slot; photoPicker.launch(imageRequest) },
-            onRetake = { slot -> retakeSlot = slot; screen = Screen.Camera },
+            onRetake = { slot -> activePhotoSlot = slot; retakeSlot = slot; screen = Screen.Camera },
             onSave = { holes ->
                 template = template.copy(holes = holes)
                 saveTemplate(context,template)

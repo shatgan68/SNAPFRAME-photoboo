@@ -354,6 +354,8 @@ private fun photoOpeningPath(hole: PhotoHole,width: Float,height: Float) =
 internal fun EditorScreen(
     template: PhotoTemplate,
     photos: Map<Int,android.net.Uri>,
+    activePhotoSlot: Int,
+    onActivePhotoSlotChanged: (Int) -> Unit,
     photoPlacements: Map<Int,PhotoPlacement>,
     frameLook: FrameLook,
     filmLook: FilmLook,
@@ -373,10 +375,14 @@ internal fun EditorScreen(
     onStickerRemoved: (Int) -> Unit
 ) {
     val holes = remember(template.id) { mutableStateListOf<PhotoHole>().also { it.addAll(template.holes) } }
-    var active by remember { mutableIntStateOf(0) }
+    var active by remember(template.id) { mutableIntStateOf(activePhotoSlot.coerceAtLeast(0)) }
     var shape by remember { mutableStateOf(HoleShape.Rectangle) }
     var message by remember { mutableStateOf("") }
     var activeTab by remember { mutableStateOf("PHOTOS") }
+    fun selectPhotoSlot(index: Int) {
+        active = index.coerceIn(0,holes.lastIndex.coerceAtLeast(0))
+        onActivePhotoSlotChanged(active)
+    }
     Column(Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
         Header("FINISH YOUR STRIP",onBack)
         TemplateArtwork(
@@ -384,7 +390,7 @@ internal fun EditorScreen(
             Modifier.fillMaxWidth().aspectRatio(2f/3f).padding(16.dp),
             photos,
             selectedHole = active,
-            onHoleSelected = { active = it },
+            onHoleSelected = { selectPhotoSlot(it) },
             onHolesChanged = if (activeTab == "OPENINGS") { index,hole ->
                     if (index in holes.indices) {
                         holes[index] = hole
@@ -413,7 +419,7 @@ internal fun EditorScreen(
             "PHOTOS" -> {
                 Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    holes.indices.forEach { index -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
+                    holes.indices.forEach { index -> FilterChip(active == index,{ selectPhotoSlot(index) },label = { Text("PHOTO ${index+1}") }) }
                 }
                 val placement = photoPlacements[active] ?: PhotoPlacement()
                 Text("ZOOM ${"%.1f".format(placement.zoom)}× · Pinch to zoom or drag to reposition.",color = Cream,fontSize = 12.sp,modifier = Modifier.padding(horizontal = 16.dp))
@@ -436,13 +442,13 @@ internal fun EditorScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({
                         holes.add(PhotoHole(.1f,.1f,.9f,.3f,shape))
-                        active = holes.lastIndex
+                        selectPhotoSlot(holes.lastIndex)
                         message = "Space added"
                     },Modifier.weight(1f)) { Text("ADD OPENING") }
                     OutlinedButton({
                         if (active in holes.indices) {
                             holes.removeAt(active)
-                            active = active.coerceAtMost(holes.lastIndex.coerceAtLeast(0))
+                            selectPhotoSlot(active.coerceAtMost(holes.lastIndex.coerceAtLeast(0)))
                             message = "Opening removed"
                         }
                     },Modifier.weight(1f)) { Text("DELETE OPENING") }
