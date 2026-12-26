@@ -214,7 +214,7 @@ internal fun TemplateArtwork(
             }
         }
         bitmap?.let { artwork ->
-            val layer = drawContext.canvas.saveLayer(
+            drawContext.canvas.saveLayer(
                 androidx.compose.ui.geometry.Rect(0f,0f,size.width,size.height),
                 androidx.compose.ui.graphics.Paint()
             )
@@ -224,7 +224,7 @@ internal fun TemplateArtwork(
                     drawPath(photoOpeningPath(hole,size.width,size.height),Color.Transparent,blendMode = BlendMode.Clear)
                 }
             } finally {
-                drawContext.canvas.restoreToCount(layer)
+                drawContext.canvas.restore()
             }
         }
         template.holes.forEachIndexed { index,hole ->
