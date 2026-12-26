@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -106,31 +108,42 @@ internal fun loadSavedTemplates(context: Context): List<PhotoTemplate> {
     }
 }
 
-internal fun exportComposition(context: Context, template: PhotoTemplate, photos: Map<Int,Uri>) {
+internal fun exportComposition(
+    context: Context,
+    template: PhotoTemplate,
+    photos: Map<Int,Uri>,
+    photoPlacements: Map<Int,PhotoPlacement>,
+    frameLook: FrameLook,
+    filmLook: FilmLook,
+    stickers: List<CompositionSticker>
+) {
     val width = 1200
     val height = 1800
     val result = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
     val canvas = Canvas(result)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    canvas.drawColor(android.graphics.Color.rgb(247,235,213))
+    canvas.drawColor(frameLook.background.toInt())
 
     template.holes.forEachIndexed { index,hole ->
         val uri = photos[index] ?: return@forEachIndexed
         val photo = decodeImage(context,uri,4000) ?: return@forEachIndexed
         val target = android.graphics.RectF(hole.left*width,hole.top*height,hole.right*width,hole.bottom*height)
-        val scale = max(target.width()/photo.width,target.height()/photo.height)
-        val cropWidth = target.width()/scale
-        val cropHeight = target.height()/scale
+        val crop = photoSourceWindow(
+            photo.width,photo.height,target.width()/target.height(),photoPlacements[index] ?: PhotoPlacement()
+        )
         val source = android.graphics.Rect(
-            ((photo.width-cropWidth)/2).toInt().coerceAtLeast(0),
-            ((photo.height-cropHeight)/2).toInt().coerceAtLeast(0),
-            ((photo.width+cropWidth)/2).toInt().coerceAtMost(photo.width),
-            ((photo.height+cropHeight)/2).toInt().coerceAtMost(photo.height)
+            crop.left.toInt().coerceIn(0,photo.width-1),
+            crop.top.toInt().coerceIn(0,photo.height-1),
+            crop.right.toInt().coerceIn(1,photo.width),
+            crop.bottom.toInt().coerceIn(1,photo.height)
         )
         val path = photoOpeningPath(hole,width.toFloat(),height.toFloat())
         val save = canvas.save()
         canvas.clipPath(path)
-        canvas.drawBitmap(photo,source,target,paint)
+        val photoPaint = Paint(paint).apply {
+            colorFilter = filmColorMatrix(filmLook)?.let { ColorMatrixColorFilter(ColorMatrix(it)) }
+        }
+        canvas.drawBitmap(photo,source,target,photoPaint)
         canvas.restoreToCount(save)
         photo.recycle()
     }
@@ -148,6 +161,25 @@ internal fun exportComposition(context: Context, template: PhotoTemplate, photos
             canvas.restoreToCount(layer)
             artwork.recycle()
         }
+    }
+
+    val borderWidth = width*.008f
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = frameLook.border.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = borderWidth
+    }
+    canvas.drawRect(
+        borderWidth/2,borderWidth/2,width-borderWidth/2,height-borderWidth/2,borderPaint
+    )
+    val stickerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textAlign = Paint.Align.CENTER
+        textSize = width*.045f
+        setShadowLayer(width*.004f,0f,0f,android.graphics.Color.BLACK)
+    }
+    stickers.forEach { sticker ->
+        canvas.drawText(sticker.glyph,sticker.x*width,sticker.y*height+stickerPaint.textSize*.35f,stickerPaint)
     }
 
     val details = ContentValues().apply {

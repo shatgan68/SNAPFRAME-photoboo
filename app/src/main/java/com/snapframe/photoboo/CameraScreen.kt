@@ -38,6 +38,7 @@ internal fun CameraScreen(
     template: PhotoTemplate,
     photos: MutableMap<Int,Uri>,
     countdown: Int,
+    retakeSlot: Int?,
     onBack: () -> Unit,
     onDone: () -> Unit,
     onGallery: () -> Unit
@@ -83,12 +84,12 @@ internal fun CameraScreen(
 
     fun takePhoto() {
         if (capturing || !cameraReady) return
-        if (photos.size >= template.holes.size) {
+        if (retakeSlot == null && photos.size >= template.holes.size) {
             onDone()
             return
         }
         capturing = true
-        val slot = photos.size.coerceIn(0,template.holes.lastIndex)
+        val slot = (retakeSlot ?: photos.size).coerceIn(0,template.holes.lastIndex.coerceAtLeast(0))
         val file = File(context.cacheDir,"snapframe-${System.currentTimeMillis()}.jpg")
         capture.takePicture(
             ImageCapture.OutputFileOptions.Builder(file).build(),
@@ -97,8 +98,8 @@ internal fun CameraScreen(
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
                     photos[slot] = Uri.fromFile(file)
-                    message = "PHOTO ${photos.size} OF ${template.holes.size}"
-                    if (photos.size == template.holes.size) onDone()
+                    message = "PHOTO ${slot+1} OF ${template.holes.size}"
+                    if (retakeSlot != null || photos.size == template.holes.size) onDone()
                 }
                 override fun onError(error: ImageCaptureException) {
                     capturing = false
@@ -110,8 +111,8 @@ internal fun CameraScreen(
         )
     }
 
-    LaunchedEffect(cameraReady,automatic,photos.size,countdown,template.holes.size) {
-        if (!cameraReady || !automatic || photos.size >= template.holes.size) return@LaunchedEffect
+    LaunchedEffect(cameraReady,automatic,photos.size,countdown,template.holes.size,retakeSlot) {
+        if (!cameraReady || !automatic || (retakeSlot == null && photos.size >= template.holes.size)) return@LaunchedEffect
         if (countdown == 0) {
             delay(1200)
             if (automatic) takePhoto()
@@ -127,7 +128,8 @@ internal fun CameraScreen(
     }
 
     Column(Modifier.fillMaxSize().background(Velvet)) {
-        Header(if (message.toIntOrNull() != null) message else "PHOTO ${photos.size+1} OF ${template.holes.size}",onBack)
+        val shotNumber = retakeSlot?.plus(1) ?: photos.size+1
+        Header(if (message.toIntOrNull() != null) message else "PHOTO $shotNumber OF ${template.holes.size}",onBack)
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
             if (permissionGranted) {
                 AndroidView(factory = { ctx ->

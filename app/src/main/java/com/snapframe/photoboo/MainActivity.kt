@@ -73,16 +73,34 @@ private fun SnapFrameApp() {
     var screen by remember { mutableStateOf(Screen.Welcome) }
     var template by remember { mutableStateOf(builtIns().first()) }
     val photos = remember { mutableStateMapOf<Int, Uri>() }
+    val photoPlacements = remember { mutableStateMapOf<Int,PhotoPlacement>() }
+    var frameLook by remember { mutableStateOf(FrameLook.Cream) }
+    var filmLook by remember { mutableStateOf(FilmLook.Natural) }
+    val stickers = remember { mutableStateListOf<CompositionSticker>() }
+    var selectedStickerId by remember { mutableStateOf<Int?>(null) }
+    var nextStickerId by remember { mutableIntStateOf(1) }
     val savedTemplates = remember { mutableStateListOf<PhotoTemplate>() }
     var countdown by remember { mutableIntStateOf(3) }
     var selectedSlot by remember { mutableStateOf<Int?>(null) }
+    var retakeSlot by remember { mutableStateOf<Int?>(null) }
+
+    fun resetComposition() {
+        photos.clear()
+        photoPlacements.clear()
+        stickers.clear()
+        frameLook = FrameLook.Cream
+        filmLook = FilmLook.Natural
+        selectedStickerId = null
+    }
 
     LaunchedEffect(Unit) { savedTemplates.addAll(loadSavedTemplates(context)) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val index = selectedSlot ?: (photos.keys.maxOrNull()?.plus(1) ?: 0)
-            photos[index.coerceIn(0,template.holes.lastIndex.coerceAtLeast(0))] = uri
+            val slot = index.coerceIn(0,template.holes.lastIndex.coerceAtLeast(0))
+            photos[slot] = uri
+            photoPlacements[slot] = PhotoPlacement()
         }
         selectedSlot = null
     }
@@ -90,7 +108,7 @@ private fun SnapFrameApp() {
         if (uri != null) {
             val artwork = importArtwork(context,uri)
             template = PhotoTemplate("custom-${System.currentTimeMillis()}","Imported Frame",detectOpenings(context,artwork),artwork)
-            photos.clear()
+            resetComposition()
             screen = Screen.Editor
         }
     }
@@ -106,24 +124,65 @@ private fun SnapFrameApp() {
             templates = builtIns() + savedTemplates,
             onBack = { screen = Screen.Welcome },
             onImport = { framePicker.launch(imageRequest) },
-            onUse = { template = it; photos.clear(); screen = Screen.Camera }
+            onUse = { template = it; resetComposition(); retakeSlot = null; screen = Screen.Camera }
         )
         Screen.Camera -> CameraScreen(
-            template = template, photos = photos, countdown = countdown,
-            onBack = { screen = Screen.Library },
-            onDone = { screen = Screen.Editor },
+            template = template, photos = photos, countdown = countdown, retakeSlot = retakeSlot,
+            onBack = {
+                if (retakeSlot != null) {
+                    retakeSlot = null
+                    screen = Screen.Editor
+                } else screen = Screen.Library
+            },
+            onDone = {
+                retakeSlot?.let { photoPlacements[it] = PhotoPlacement() }
+                retakeSlot = null
+                screen = Screen.Editor
+            },
             onGallery = { selectedSlot = null; photoPicker.launch(imageRequest) }
         )
         Screen.Editor -> EditorScreen(
             template = template, photos = photos,
+            photoPlacements = photoPlacements,
+            frameLook = frameLook,
+            filmLook = filmLook,
+            stickers = stickers,
+            selectedStickerId = selectedStickerId,
             onBack = { screen = Screen.Camera },
             onReplace = { slot -> selectedSlot = slot; photoPicker.launch(imageRequest) },
+            onRetake = { slot -> retakeSlot = slot; screen = Screen.Camera },
             onSave = { holes ->
                 template = template.copy(holes = holes)
                 saveTemplate(context,template)
                 if (savedTemplates.none { it.id == template.id }) savedTemplates.add(template)
             },
-            onExport = { holes -> exportComposition(context,template.copy(holes = holes),photos) }
+            onExport = { holes ->
+                exportComposition(
+                    context,template.copy(holes = holes),photos,photoPlacements,frameLook,filmLook,stickers.toList()
+                )
+            },
+            onPhotoPlacementChanged = { slot,placement -> photoPlacements[slot] = placement },
+            onFrameLookChanged = { frameLook = it },
+            onFilmLookChanged = { filmLook = it },
+            onAddSticker = { glyph ->
+                val stickerIndex = stickers.size
+                val sticker = CompositionSticker(
+                    nextStickerId++,glyph,
+                    x = .34f+(stickerIndex%4)*.1f,
+                    y = .36f+(stickerIndex/4%4)*.1f
+                )
+                stickers.add(sticker)
+                selectedStickerId = sticker.id
+            },
+            onStickerMoved = { id,x,y ->
+                val index = stickers.indexOfFirst { it.id == id }
+                if (index >= 0) stickers[index] = stickers[index].copy(x = x,y = y)
+            },
+            onStickerSelected = { selectedStickerId = it },
+            onStickerRemoved = { id ->
+                stickers.removeAll { it.id == id }
+                selectedStickerId = null
+            }
         )
         Screen.Settings -> SettingsScreen(countdown,{ countdown = it },{ screen = Screen.Welcome })
     }

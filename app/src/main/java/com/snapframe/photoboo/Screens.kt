@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,10 +27,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -38,8 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Paint as AndroidPaint
 import kotlin.math.max
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @Composable
 internal fun Header(title: String, onBack: (() -> Unit)? = null) {
@@ -122,7 +128,16 @@ internal fun TemplateArtwork(
     photos: Map<Int,Uri> = emptyMap(),
     selectedHole: Int = -1,
     onHoleSelected: ((Int) -> Unit)? = null,
-    onHolesChanged: ((Int,PhotoHole) -> Unit)? = null
+    onHolesChanged: ((Int,PhotoHole) -> Unit)? = null,
+    photoPlacements: Map<Int,PhotoPlacement> = emptyMap(),
+    photoEditSlot: Int? = null,
+    onPhotoPlacementChanged: ((Int,PhotoPlacement) -> Unit)? = null,
+    filmLook: FilmLook = FilmLook.Natural,
+    frameLook: FrameLook = FrameLook.Cream,
+    stickers: List<CompositionSticker> = emptyList(),
+    selectedStickerId: Int? = null,
+    onStickerMoved: ((Int,Float,Float) -> Unit)? = null,
+    onStickerSelected: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val bitmap = remember(template.artwork) {
@@ -146,51 +161,94 @@ internal fun TemplateArtwork(
     val density = LocalDensity.current
     val selectionCallback by rememberUpdatedState(onHoleSelected)
     val editCallback by rememberUpdatedState(onHolesChanged)
-    val pointerModifier = if (onHolesChanged == null) Modifier else Modifier.pointerInput(template.id,template.holes.size) {
+    val placementCallback by rememberUpdatedState(onPhotoPlacementChanged)
+    val placementsState by rememberUpdatedState(photoPlacements)
+    val stickerMoveCallback by rememberUpdatedState(onStickerMoved)
+    val stickersState by rememberUpdatedState(stickers)
+    val stickerSelectCallback by rememberUpdatedState(onStickerSelected)
+    val pointerModifier = if (onHolesChanged == null && onPhotoPlacementChanged == null && onStickerMoved == null) Modifier else Modifier.pointerInput(template.id,template.holes.size,photoEditSlot,onHolesChanged != null,onStickerMoved != null) {
         val canvasWidth = size.width.toFloat().coerceAtLeast(1f)
         val canvasHeight = size.height.toFloat().coerceAtLeast(1f)
-        val handleRadius = with(density) { 26.dp.toPx() }
-        var movingIndex = -1
-        var resizing = false
-        detectDragGestures(
-            onDragStart = { point ->
-                movingIndex = template.holes.indexOfLast { hole ->
-                    point.x >= hole.left*canvasWidth && point.x <= hole.right*canvasWidth &&
-                        point.y >= hole.top*canvasHeight && point.y <= hole.bottom*canvasHeight
-                }
-                resizing = movingIndex >= 0 && run {
-                    val hole = template.holes[movingIndex]
-                    abs(point.x-hole.right*canvasWidth) <= handleRadius &&
-                        abs(point.y-hole.bottom*canvasHeight) <= handleRadius
-                }
-                if (movingIndex >= 0) selectionCallback?.invoke(movingIndex)
-            },
-            onDragEnd = { movingIndex = -1 },
-            onDragCancel = { movingIndex = -1 }
-        ) { change, drag ->
-            if (movingIndex in template.holes.indices) {
-                val old = template.holes[movingIndex]
-                val dx = drag.x/canvasWidth
-                val dy = drag.y/canvasHeight
-                val updated = if (resizing) {
-                    old.copy(
-                        right = (old.right+dx).coerceIn(old.left+.025f,1f),
-                        bottom = (old.bottom+dy).coerceIn(old.top+.025f,1f)
+        if (photoEditSlot != null && placementCallback != null) {
+            val slot = photoEditSlot
+            detectTransformGestures { _,pan,zoomChange,_ ->
+                if (slot in template.holes.indices) {
+                    val previous = placementsState[slot] ?: PhotoPlacement()
+                    selectionCallback?.invoke(slot)
+                    placementCallback?.invoke(
+                        slot,
+                        previous.copy(
+                            zoom = (previous.zoom*zoomChange).coerceIn(1f,4f),
+                            offsetX = (previous.offsetX-pan.x/canvasWidth*2f).coerceIn(-1f,1f),
+                            offsetY = (previous.offsetY-pan.y/canvasHeight*2f).coerceIn(-1f,1f)
+                        )
                     )
-                } else {
-                    val width = old.right-old.left
-                    val height = old.bottom-old.top
-                    val left = (old.left+dx).coerceIn(0f,1f-width)
-                    val top = (old.top+dy).coerceIn(0f,1f-height)
-                    old.copy(left=left,top=top,right=left+width,bottom=top+height)
                 }
-                editCallback?.invoke(movingIndex,updated)
             }
-            change.consume()
+        } else {
+            val handleRadius = with(density) { 26.dp.toPx() }
+            val stickerHitRadius = with(density) { 42.dp.toPx() }
+            var movingIndex = -1
+            var resizing = false
+            var movingStickerId: Int? = null
+            detectDragGestures(
+                onDragStart = { point ->
+                    movingStickerId = if (stickerMoveCallback != null) {
+                        stickersState.minByOrNull { sticker ->
+                            hypot(point.x-sticker.x*canvasWidth,point.y-sticker.y*canvasHeight)
+                        }?.takeIf { hypot(point.x-it.x*canvasWidth,point.y-it.y*canvasHeight) <= stickerHitRadius }?.id
+                    } else null
+                    if (movingStickerId != null) {
+                        stickerSelectCallback?.invoke(movingStickerId!!)
+                    } else {
+                        movingIndex = template.holes.indexOfLast { hole ->
+                            point.x >= hole.left*canvasWidth && point.x <= hole.right*canvasWidth &&
+                                point.y >= hole.top*canvasHeight && point.y <= hole.bottom*canvasHeight
+                        }
+                        resizing = movingIndex >= 0 && run {
+                            val hole = template.holes[movingIndex]
+                            abs(point.x-hole.right*canvasWidth) <= handleRadius &&
+                                abs(point.y-hole.bottom*canvasHeight) <= handleRadius
+                        }
+                        if (movingIndex >= 0) selectionCallback?.invoke(movingIndex)
+                    }
+                },
+                onDragEnd = { movingIndex = -1; movingStickerId = null },
+                onDragCancel = { movingIndex = -1; movingStickerId = null }
+            ) { change, drag ->
+                if (movingStickerId != null) {
+                    val sticker = stickersState.firstOrNull { it.id == movingStickerId }
+                    if (sticker != null) {
+                        stickerMoveCallback?.invoke(
+                            sticker.id,
+                            (sticker.x+drag.x/canvasWidth).coerceIn(0f,1f),
+                            (sticker.y+drag.y/canvasHeight).coerceIn(0f,1f)
+                        )
+                    }
+                } else if (movingIndex in template.holes.indices) {
+                    val old = template.holes[movingIndex]
+                    val dx = drag.x/canvasWidth
+                    val dy = drag.y/canvasHeight
+                    val updated = if (resizing) {
+                        old.copy(
+                            right = (old.right+dx).coerceIn(old.left+.025f,1f),
+                            bottom = (old.bottom+dy).coerceIn(old.top+.025f,1f)
+                        )
+                    } else {
+                        val width = old.right-old.left
+                        val height = old.bottom-old.top
+                        val left = (old.left+dx).coerceIn(0f,1f-width)
+                        val top = (old.top+dy).coerceIn(0f,1f-height)
+                        old.copy(left=left,top=top,right=left+width,bottom=top+height)
+                    }
+                    editCallback?.invoke(movingIndex,updated)
+                }
+                change.consume()
+            }
         }
     }
     Canvas(modifier.then(pointerModifier)) {
-        drawRect(if (template.id == "minimal") Color.White else DarkBurgundy)
+        drawRect(Color(frameLook.background))
         template.holes.forEachIndexed { index,hole ->
             val pos = androidx.compose.ui.geometry.Offset(size.width*hole.left,size.height*hole.top)
             val extent = androidx.compose.ui.geometry.Size(size.width*(hole.right-hole.left),size.height*(hole.bottom-hole.top))
@@ -200,15 +258,20 @@ internal fun TemplateArtwork(
                 if (photo == null) {
                     drawRect(Color(0xAA271522),pos,extent)
                 } else {
-                    val targetAspect = extent.width/extent.height
-                    val sourceWidth = if (photo.width.toFloat()/photo.height > targetAspect) (photo.height*targetAspect).toInt() else photo.width
-                    val sourceHeight = if (photo.width.toFloat()/photo.height > targetAspect) photo.height else (photo.width/targetAspect).toInt()
+                    val source = photoSourceWindow(
+                        photo.width,photo.height,extent.width/extent.height,photoPlacements[index] ?: PhotoPlacement()
+                    )
+                    val colorFilter = filmColorMatrix(filmLook)?.let { ColorFilter.colorMatrix(ColorMatrix(it)) }
                     drawImage(
                         photo.asImageBitmap(),
-                        srcOffset = androidx.compose.ui.unit.IntOffset((photo.width-sourceWidth)/2,(photo.height-sourceHeight)/2),
-                        srcSize = androidx.compose.ui.unit.IntSize(sourceWidth,sourceHeight),
+                        srcOffset = androidx.compose.ui.unit.IntOffset(source.left.toInt(),source.top.toInt()),
+                        srcSize = androidx.compose.ui.unit.IntSize(
+                            (source.right-source.left).toInt().coerceAtLeast(1),
+                            (source.bottom-source.top).toInt().coerceAtLeast(1)
+                        ),
                         dstOffset = androidx.compose.ui.unit.IntOffset(pos.x.toInt(),pos.y.toInt()),
-                        dstSize = androidx.compose.ui.unit.IntSize(extent.width.toInt(),extent.height.toInt())
+                        dstSize = androidx.compose.ui.unit.IntSize(extent.width.toInt(),extent.height.toInt()),
+                        colorFilter = colorFilter
                     )
                 }
             }
@@ -226,6 +289,26 @@ internal fun TemplateArtwork(
             } finally {
                 drawContext.canvas.restore()
             }
+        }
+        val borderWidth = size.minDimension*.008f
+        drawRect(
+            Color(frameLook.border),
+           topLeft = androidx.compose.ui.geometry.Offset(borderWidth/2,borderWidth/2),
+           size = androidx.compose.ui.geometry.Size(size.width-borderWidth,size.height-borderWidth),
+           style = Stroke(borderWidth)
+        )
+        val stickerPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = AndroidPaint.Align.CENTER
+            textSize = size.width*.045f
+            setShadowLayer(size.width*.004f,0f,0f,android.graphics.Color.BLACK)
+        }
+        stickers.forEach { sticker ->
+            val center = androidx.compose.ui.geometry.Offset(sticker.x*size.width,sticker.y*size.height)
+            if (sticker.id == selectedStickerId) drawCircle(Cream,24.dp.toPx(),center,style = Stroke(2.dp.toPx()))
+            drawContext.canvas.nativeCanvas.drawText(
+                sticker.glyph,center.x,center.y+stickerPaint.textSize*.35f,stickerPaint
+            )
         }
         template.holes.forEachIndexed { index,hole ->
             val pos = androidx.compose.ui.geometry.Offset(size.width*hole.left,size.height*hole.top)
@@ -271,62 +354,143 @@ private fun photoOpeningPath(hole: PhotoHole,width: Float,height: Float) =
 internal fun EditorScreen(
     template: PhotoTemplate,
     photos: Map<Int,android.net.Uri>,
+    photoPlacements: Map<Int,PhotoPlacement>,
+    frameLook: FrameLook,
+    filmLook: FilmLook,
+    stickers: List<CompositionSticker>,
+    selectedStickerId: Int?,
     onBack: () -> Unit,
+    onRetake: (Int) -> Unit,
     onReplace: (Int) -> Unit,
     onSave: (List<PhotoHole>) -> Unit,
-    onExport: (List<PhotoHole>) -> Unit
+    onExport: (List<PhotoHole>) -> Unit,
+    onPhotoPlacementChanged: (Int,PhotoPlacement) -> Unit,
+    onFrameLookChanged: (FrameLook) -> Unit,
+    onFilmLookChanged: (FilmLook) -> Unit,
+    onAddSticker: (String) -> Unit,
+    onStickerMoved: (Int,Float,Float) -> Unit,
+    onStickerSelected: (Int) -> Unit,
+    onStickerRemoved: (Int) -> Unit
 ) {
     val holes = remember(template.id) { mutableStateListOf<PhotoHole>().also { it.addAll(template.holes) } }
     var active by remember { mutableIntStateOf(0) }
     var shape by remember { mutableStateOf(HoleShape.Rectangle) }
     var message by remember { mutableStateOf("") }
+    var activeTab by remember { mutableStateOf("PHOTOS") }
     Column(Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
-        Header("PHOTO REVIEW",onBack)
+        Header("FINISH YOUR STRIP",onBack)
         TemplateArtwork(
             template.copy(holes = holes),
-            Modifier.fillMaxWidth().height(390.dp).padding(16.dp),
+            Modifier.fillMaxWidth().aspectRatio(2f/3f).padding(16.dp),
             photos,
             selectedHole = active,
             onHoleSelected = { active = it },
-            onHolesChanged = { index,hole ->
-                if (index in holes.indices) {
-                    holes[index] = hole
-                    active = index
-                    message = "Opening adjusted"
-                }
-            }
+            onHolesChanged = if (activeTab == "OPENINGS") { index,hole ->
+                    if (index in holes.indices) {
+                        holes[index] = hole
+                        active = index
+                        message = "Opening adjusted"
+                    }
+                } else null,
+            photoPlacements = photoPlacements,
+            photoEditSlot = active.takeIf { activeTab == "PHOTOS" },
+            onPhotoPlacementChanged = onPhotoPlacementChanged.takeIf { activeTab == "PHOTOS" },
+            filmLook = filmLook,
+            frameLook = frameLook,
+            stickers = stickers,
+            selectedStickerId = selectedStickerId,
+            onStickerMoved = onStickerMoved.takeIf { activeTab == "STICKERS" },
+            onStickerSelected = onStickerSelected.takeIf { activeTab == "STICKERS" }
         )
-        Text("Photos sit behind the frame. Adjust openings to edit the cutout mask.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
-        Text("Drag an opening to move it; drag its gold corner to resize.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
-        Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            holes.forEachIndexed { index,_ -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ onReplace(active) },Modifier.weight(1f)) { Text("REPLACE PHOTO") }
-            OutlinedButton({
-                holes.add(PhotoHole(.1f,.1f,.9f,.3f,shape))
-                active = holes.lastIndex
-                message = "Space added"
-            },Modifier.weight(1f)) { Text("ADD SPACE") }
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            HoleShape.entries.forEach { item ->
-                FilterChip(shape == item,{
-                    shape = item
-                    if (active in holes.indices) holes[active] = holes[active].copy(shape = item)
-                },label = { Text(item.name) })
+        Text("Photos sit behind the frame. Edit each photo and decorate your strip.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("PHOTOS","OPENINGS","FRAMES","FILM","STICKERS").forEach { tab ->
+                FilterChip(activeTab == tab,{ activeTab = tab },label = { Text(tab) })
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({
-                if (active in holes.indices) {
-                    holes.removeAt(active)
-                    active = active.coerceAtMost(holes.lastIndex.coerceAtLeast(0))
-                    message = "Space removed"
+
+        when (activeTab) {
+            "PHOTOS" -> {
+                Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    holes.indices.forEach { index -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
                 }
-            },Modifier.weight(1f)) { Text("DELETE SPACE") }
-            OutlinedButton({ onSave(holes.toList()); message = "Template saved" },Modifier.weight(1f)) { Text("SAVE TEMPLATE") }
+                val placement = photoPlacements[active] ?: PhotoPlacement()
+                Text("ZOOM ${"%.1f".format(placement.zoom)}× · Pinch to zoom or drag to reposition.",color = Cream,fontSize = 12.sp,modifier = Modifier.padding(horizontal = 16.dp))
+                Slider(
+                    value = placement.zoom,
+                    onValueChange = { onPhotoPlacementChanged(active,placement.copy(zoom = it)) },
+                    valueRange = 1f..4f,
+                    steps = 29,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ onRetake(active) },Modifier.weight(1f)) { Text("RETAKE") }
+                    OutlinedButton({ onReplace(active) },Modifier.weight(1f)) { Text("REPLACE PHOTO") }
+                }
+                OutlinedButton({ onPhotoPlacementChanged(active,PhotoPlacement()) },Modifier.fillMaxWidth().padding(horizontal = 12.dp)) { Text("RESET CROP") }
+            }
+
+            "OPENINGS" -> {
+                Text("Drag openings to move them; use the gold corner to resize.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({
+                        holes.add(PhotoHole(.1f,.1f,.9f,.3f,shape))
+                        active = holes.lastIndex
+                        message = "Space added"
+                    },Modifier.weight(1f)) { Text("ADD OPENING") }
+                    OutlinedButton({
+                        if (active in holes.indices) {
+                            holes.removeAt(active)
+                            active = active.coerceAtMost(holes.lastIndex.coerceAtLeast(0))
+                            message = "Opening removed"
+                        }
+                    },Modifier.weight(1f)) { Text("DELETE OPENING") }
+                }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HoleShape.entries.forEach { item ->
+                        FilterChip(shape == item,{
+                            shape = item
+                            if (active in holes.indices) holes[active] = holes[active].copy(shape = item)
+                        },label = { Text(item.name) })
+                    }
+                }
+                Button({ onSave(holes.toList()); message = "Template saved" },Modifier.fillMaxWidth().padding(horizontal = 12.dp),colors = ButtonDefaults.buttonColors(containerColor = DarkBurgundy,contentColor = Gold)) {
+                    Text("SAVE TEMPLATE")
+                }
+            }
+
+            "FRAMES" -> {
+                Text("FRAME COLOR",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FrameLook.entries.forEach { look ->
+                        FilterChip(frameLook == look,{ onFrameLookChanged(look) },label = { Text(look.label) })
+                    }
+                }
+            }
+
+            "FILM" -> {
+                Text("FILM LOOK",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilmLook.entries.forEach { look ->
+                        FilterChip(filmLook == look,{ onFilmLookChanged(look) },label = { Text(look.label) })
+                    }
+                }
+            }
+
+            "STICKERS" -> {
+                Text("TAP TO ADD A STICKER, THEN DRAG IT ON THE PREVIEW.",color = Gold,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("❤️","✨","🎉","⭐","🌸","📸").forEach { glyph ->
+                        OutlinedButton({ onAddSticker(glyph) }) { Text(glyph,fontSize = 20.sp) }
+                    }
+                }
+                OutlinedButton(
+                    { selectedStickerId?.let(onStickerRemoved) },
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    enabled = selectedStickerId != null
+                ) { Text("REMOVE SELECTED STICKER") }
+            }
         }
         if (message.isNotEmpty()) Text(message,Modifier.fillMaxWidth(),color = Gold,textAlign = TextAlign.Center)
         Button({ onExport(holes.toList()) },Modifier.fillMaxWidth().padding(12.dp),colors = ButtonDefaults.buttonColors(containerColor = Gold,contentColor = Velvet)) { Text("SAVE FINISHED PHOTO") }
@@ -350,7 +514,7 @@ internal fun SettingsScreen(countdown: Int,onChange: (Int) -> Unit,onBack: () ->
                     Text("SAVE LOCATION",color = Gold,fontWeight = FontWeight.Bold)
                     Text("Pictures/SnapFrame",color = Cream)
                     Text("JPEG · High quality",color = Cream,modifier = Modifier.padding(top = 14.dp))
-                    Text("SNAPFRAME 1.0.4 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
+                    Text("SNAPFRAME 1.0.5 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
                 }
             }
         }
