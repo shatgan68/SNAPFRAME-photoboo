@@ -47,6 +47,9 @@ internal fun CameraScreen(
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var remaining by remember { mutableStateOf<Int?>(null) }
     var message by remember { mutableStateOf("") }
+    var cameraReady by remember { mutableStateOf(false) }
+    var automatic by remember { mutableStateOf(true) }
+    var capturing by remember { mutableStateOf(false) }
     var permissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
     }
@@ -58,6 +61,7 @@ internal fun CameraScreen(
     LaunchedEffect(previewView,facing,permissionGranted) {
         val view = previewView ?: return@LaunchedEffect
         if (!permissionGranted) return@LaunchedEffect
+        cameraReady = false
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -65,15 +69,18 @@ internal fun CameraScreen(
                 provider.unbindAll()
                 val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
                 provider.bindToLifecycle(owner,CameraSelector.Builder().requireLensFacing(facing).build(),preview,capture)
+                cameraReady = true
             } catch (_: Exception) { message = "Camera unavailable on this device." }
         },ContextCompat.getMainExecutor(context))
     }
 
     fun takePhoto() {
+        if (capturing || !cameraReady) return
         if (photos.size >= template.holes.size) {
             onDone()
             return
         }
+        capturing = true
         val slot = photos.size.coerceIn(0,template.holes.lastIndex)
         val file = File(context.cacheDir,"snapframe-${System.currentTimeMillis()}.jpg")
         capture.takePicture(
@@ -81,24 +88,34 @@ internal fun CameraScreen(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    capturing = false
                     photos[slot] = Uri.fromFile(file)
                     message = "PHOTO ${photos.size} OF ${template.holes.size}"
                     if (photos.size == template.holes.size) onDone()
                 }
-                override fun onError(error: ImageCaptureException) { message = "Capture failed: ${error.message}" }
+                override fun onError(error: ImageCaptureException) {
+                    capturing = false
+                    automatic = false
+                    remaining = null
+                    message = "Capture failed: ${error.message}"
+                }
             }
         )
     }
 
-    LaunchedEffect(remaining) {
-        val value = remaining ?: return@LaunchedEffect
-        if (value > 0) {
-            message = value.toString()
-            delay(1000)
-            remaining = value - 1
+    LaunchedEffect(cameraReady,automatic,photos.size,countdown,template.holes.size) {
+        if (!cameraReady || !automatic || photos.size >= template.holes.size) return@LaunchedEffect
+        if (countdown == 0) {
+            delay(1200)
+            if (automatic) takePhoto()
         } else {
+            for (seconds in countdown downTo 1) {
+                remaining = seconds
+                message = seconds.toString()
+                delay(1000)
+            }
             remaining = null
-            takePhoto()
+            if (automatic) takePhoto()
         }
     }
 
@@ -115,7 +132,12 @@ internal fun CameraScreen(
         Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onGallery) { Icon(Icons.Filled.PhotoLibrary,"Choose from gallery",tint = Cream) }
             FloatingActionButton(
-                onClick = { if (countdown == 0) takePhoto() else remaining = countdown },
+                onClick = {
+                    automatic = false
+                    remaining = null
+                    takePhoto()
+                },
+                enabled = cameraReady && !capturing,
                 shape = CircleShape,
                 containerColor = Gold,
                 contentColor = Velvet
@@ -123,6 +145,12 @@ internal fun CameraScreen(
             IconButton(onClick = { facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK }) {
                 Icon(Icons.Filled.Cameraswitch,"Switch camera",tint = Cream)
             }
+        }
+        TextButton(onClick = {
+            automatic = !automatic
+            remaining = null
+        }) {
+            Text(if (automatic) "PAUSE AUTO CAPTURE" else "RESUME AUTO CAPTURE",color = Gold)
         }
         if (message.startsWith("Capture failed") || message.startsWith("Camera unavailable")) {
             Text(message,color = Gold,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,12 +23,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
+import kotlin.math.abs
 
 @Composable
 internal fun Header(title: String, onBack: (() -> Unit)? = null) {
@@ -111,7 +115,14 @@ internal fun LibraryScreen(
 }
 
 @Composable
-internal fun TemplateArtwork(template: PhotoTemplate,modifier: Modifier = Modifier,photos: Map<Int,Uri> = emptyMap()) {
+internal fun TemplateArtwork(
+    template: PhotoTemplate,
+    modifier: Modifier = Modifier,
+    photos: Map<Int,Uri> = emptyMap(),
+    selectedHole: Int = -1,
+    onHoleSelected: ((Int) -> Unit)? = null,
+    onHolesChanged: ((Int,PhotoHole) -> Unit)? = null
+) {
     val context = LocalContext.current
     val bitmap = remember(template.artwork) {
         template.artwork?.let { uri -> runCatching {
@@ -131,7 +142,53 @@ internal fun TemplateArtwork(template: PhotoTemplate,modifier: Modifier = Modifi
             }.getOrNull()?.let { index to it }
         }.toMap()
     }
-    Canvas(modifier) {
+    val density = LocalDensity.current
+    val selectionCallback by rememberUpdatedState(onHoleSelected)
+    val editCallback by rememberUpdatedState(onHolesChanged)
+    val pointerModifier = if (onHolesChanged == null) Modifier else Modifier.pointerInput(template.id,template.holes.size) {
+        val canvasWidth = size.width.toFloat().coerceAtLeast(1f)
+        val canvasHeight = size.height.toFloat().coerceAtLeast(1f)
+        val handleRadius = with(density) { 26.dp.toPx() }
+        var movingIndex = -1
+        var resizing = false
+        detectDragGestures(
+            onDragStart = { point ->
+                movingIndex = template.holes.indexOfLast { hole ->
+                    point.x >= hole.left*canvasWidth && point.x <= hole.right*canvasWidth &&
+                        point.y >= hole.top*canvasHeight && point.y <= hole.bottom*canvasHeight
+                }
+                resizing = movingIndex >= 0 && run {
+                    val hole = template.holes[movingIndex]
+                    abs(point.x-hole.right*canvasWidth) <= handleRadius &&
+                        abs(point.y-hole.bottom*canvasHeight) <= handleRadius
+                }
+                if (movingIndex >= 0) selectionCallback?.invoke(movingIndex)
+            },
+            onDragEnd = { movingIndex = -1 },
+            onDragCancel = { movingIndex = -1 }
+        ) { change, drag ->
+            if (movingIndex in template.holes.indices) {
+                val old = template.holes[movingIndex]
+                val dx = drag.x/canvasWidth
+                val dy = drag.y/canvasHeight
+                val updated = if (resizing) {
+                    old.copy(
+                        right = (old.right+dx).coerceIn(old.left+.025f,1f),
+                        bottom = (old.bottom+dy).coerceIn(old.top+.025f,1f)
+                    )
+                } else {
+                    val width = old.right-old.left
+                    val height = old.bottom-old.top
+                    val left = (old.left+dx).coerceIn(0f,1f-width)
+                    val top = (old.top+dy).coerceIn(0f,1f-height)
+                    old.copy(left=left,top=top,right=left+width,bottom=top+height)
+                }
+                editCallback?.invoke(movingIndex,updated)
+            }
+            change.consume()
+        }
+    }
+    Canvas(modifier.then(pointerModifier)) {
         drawRect(if (template.id == "minimal") Color.White else DarkBurgundy)
         bitmap?.let { drawImage(it.asImageBitmap(),dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt())) }
         template.holes.forEachIndexed { index,hole ->
@@ -168,7 +225,10 @@ internal fun TemplateArtwork(template: PhotoTemplate,modifier: Modifier = Modifi
                     )
                 }
             }
-            drawRect(Gold,pos,extent,style = Stroke(2.dp.toPx()))
+            drawRect(if (index == selectedHole) Cream else Gold,pos,extent,style = Stroke(if (index == selectedHole) 3.dp.toPx() else 2.dp.toPx()))
+            if (index == selectedHole) {
+                drawCircle(Gold,9.dp.toPx(),pos+androidx.compose.ui.geometry.Offset(extent.width,extent.height))
+            }
         }
     }
 }
@@ -188,14 +248,32 @@ internal fun EditorScreen(
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
         Header("PHOTO REVIEW",onBack)
-        TemplateArtwork(template.copy(holes = holes),Modifier.fillMaxWidth().height(390.dp).padding(16.dp),photos)
+        TemplateArtwork(
+            template.copy(holes = holes),
+            Modifier.fillMaxWidth().height(390.dp).padding(16.dp),
+            photos,
+            selectedHole = active,
+            onHoleSelected = { active = it },
+            onHolesChanged = { index,hole ->
+                if (index in holes.indices) {
+                    holes[index] = hole
+                    active = index
+                    message = "Opening adjusted"
+                }
+            }
+        )
+        Text("Drag a photo opening to move it. Drag its gold corner to resize.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
         Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             holes.forEachIndexed { index,_ -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ onReplace(active) },Modifier.weight(1f)) { Text("REPLACE PHOTO") }
-            OutlinedButton({ holes.add(PhotoHole(.1f,.1f,.9f,.3f,shape)); message = "Space added" },Modifier.weight(1f)) { Text("ADD SPACE") }
+            OutlinedButton({
+                holes.add(PhotoHole(.1f,.1f,.9f,.3f,shape))
+                active = holes.lastIndex
+                message = "Space added"
+            },Modifier.weight(1f)) { Text("ADD SPACE") }
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             HoleShape.entries.forEach { item ->
@@ -237,7 +315,7 @@ internal fun SettingsScreen(countdown: Int,onChange: (Int) -> Unit,onBack: () ->
                     Text("SAVE LOCATION",color = Gold,fontWeight = FontWeight.Bold)
                     Text("Pictures/SnapFrame",color = Cream)
                     Text("JPEG · High quality",color = Cream,modifier = Modifier.padding(top = 14.dp))
-                    Text("SNAPFRAME 1.0 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
+                    Text("SNAPFRAME 1.0.2 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
                 }
             }
         }
