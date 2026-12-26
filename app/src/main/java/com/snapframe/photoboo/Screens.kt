@@ -1,6 +1,7 @@
 package com.snapframe.photoboo
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,7 +22,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -102,20 +105,63 @@ internal fun LibraryScreen(
 }
 
 @Composable
-internal fun TemplateArtwork(template: PhotoTemplate,modifier: Modifier = Modifier) {
+internal fun TemplateArtwork(template: PhotoTemplate,modifier: Modifier = Modifier,photos: Map<Int,Uri> = emptyMap()) {
     val context = LocalContext.current
     val bitmap = remember(template.artwork) {
         template.artwork?.let { uri -> runCatching {
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
         }.getOrNull() }
     }
+    val photoBitmaps = remember(photos.toMap()) {
+        photos.mapNotNull { (index,uri) ->
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+                var sample = 1
+                while (bounds.outWidth/sample > 600 || bounds.outHeight/sample > 600) sample *= 2
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            }.getOrNull()?.let { index to it }
+        }.toMap()
+    }
     Canvas(modifier) {
         drawRect(if (template.id == "minimal") Color.White else DarkBurgundy)
         bitmap?.let { drawImage(it.asImageBitmap(),dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt())) }
-        template.holes.forEach { hole ->
+        template.holes.forEachIndexed { index,hole ->
             val pos = androidx.compose.ui.geometry.Offset(size.width*hole.left,size.height*hole.top)
             val extent = androidx.compose.ui.geometry.Size(size.width*(hole.right-hole.left),size.height*(hole.bottom-hole.top))
-            drawRect(Color(0xAA271522),pos,extent)
+            val target = androidx.compose.ui.geometry.Rect(pos,pos + androidx.compose.ui.geometry.Offset(extent.width,extent.height))
+            val path = Path().apply {
+                when (hole.shape) {
+                    HoleShape.Oval -> addOval(target)
+                    HoleShape.Rounded -> addRoundRect(androidx.compose.ui.geometry.RoundRect(target,androidx.compose.ui.geometry.CornerRadius(extent.minDimension*.12f)))
+                    HoleShape.Heart -> {
+                        moveTo(target.center.x,target.bottom)
+                        cubicTo(target.left,target.top+extent.height*.5f,target.left,target.top,target.center.x,target.top+extent.height*.28f)
+                        cubicTo(target.right,target.top,target.right,target.top+extent.height*.5f,target.center.x,target.bottom)
+                        close()
+                    }
+                    HoleShape.Rectangle -> addRect(target)
+                }
+            }
+            clipPath(path) {
+                val photo = photoBitmaps[index]
+                if (photo == null) {
+                    drawRect(Color(0xAA271522),pos,extent)
+                } else {
+                    val targetAspect = extent.width/extent.height
+                    val sourceWidth = if (photo.width.toFloat()/photo.height > targetAspect) (photo.height*targetAspect).toInt() else photo.width
+                    val sourceHeight = if (photo.width.toFloat()/photo.height > targetAspect) photo.height else (photo.width/targetAspect).toInt()
+                    drawImage(
+                        photo.asImageBitmap(),
+                        srcOffset = androidx.compose.ui.unit.IntOffset((photo.width-sourceWidth)/2,(photo.height-sourceHeight)/2),
+                        srcSize = androidx.compose.ui.unit.IntSize(sourceWidth,sourceHeight),
+                        dstOffset = androidx.compose.ui.unit.IntOffset(pos.x.toInt(),pos.y.toInt()),
+                        dstSize = androidx.compose.ui.unit.IntSize(extent.width.toInt(),extent.height.toInt())
+                    )
+                }
+            }
             drawRect(Gold,pos,extent,style = Stroke(2.dp.toPx()))
         }
     }
@@ -136,7 +182,7 @@ internal fun EditorScreen(
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
         Header("PHOTO REVIEW",onBack)
-        TemplateArtwork(template.copy(holes = holes),Modifier.fillMaxWidth().height(390.dp).padding(16.dp))
+        TemplateArtwork(template.copy(holes = holes),Modifier.fillMaxWidth().height(390.dp).padding(16.dp),photos)
         Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             holes.forEachIndexed { index,_ -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
