@@ -315,7 +315,7 @@ internal fun SettingsScreen(countdown: Int,onChange: (Int) -> Unit,onBack: () ->
                     Text("SAVE LOCATION",color = Gold,fontWeight = FontWeight.Bold)
                     Text("Pictures/SnapFrame",color = Cream)
                     Text("JPEG · High quality",color = Cream,modifier = Modifier.padding(top = 14.dp))
-                    Text("SNAPFRAME 1.0.2 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
+                    Text("SNAPFRAME 1.0.3 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
                 }
             }
         }

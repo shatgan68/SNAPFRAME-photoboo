@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +50,8 @@ internal fun CameraScreen(
     var remaining by remember { mutableStateOf<Int?>(null) }
     var message by remember { mutableStateOf("") }
     var cameraReady by remember { mutableStateOf(false) }
+    var flashAvailable by remember { mutableStateOf(false) }
+    var flashEnabled by remember { mutableStateOf(false) }
     var automatic by remember { mutableStateOf(true) }
     var capturing by remember { mutableStateOf(false) }
     var permissionGranted by remember {
@@ -68,7 +72,10 @@ internal fun CameraScreen(
                 val provider = future.get()
                 provider.unbindAll()
                 val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-                provider.bindToLifecycle(owner,CameraSelector.Builder().requireLensFacing(facing).build(),preview,capture)
+                val camera = provider.bindToLifecycle(owner,CameraSelector.Builder().requireLensFacing(facing).build(),preview,capture)
+                flashAvailable = camera.cameraInfo.hasFlashUnit()
+                if (!flashAvailable) flashEnabled = false
+                capture.flashMode = if (flashEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
                 cameraReady = true
             } catch (_: Exception) { message = "Camera unavailable on this device." }
         },ContextCompat.getMainExecutor(context))
@@ -131,6 +138,19 @@ internal fun CameraScreen(
         }
         Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement = Arrangement.SpaceEvenly,verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onGallery) { Icon(Icons.Filled.PhotoLibrary,"Choose from gallery",tint = Cream) }
+            IconButton(
+                onClick = {
+                    flashEnabled = !flashEnabled
+                    capture.flashMode = if (flashEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+                },
+                enabled = cameraReady && flashAvailable
+            ) {
+                Icon(
+                    if (flashEnabled) Icons.Filled.FlashOn else Icons.Filled.FlashOff,
+                    contentDescription = if (flashEnabled) "Turn flash off" else "Turn flash on",
+                    tint = if (flashAvailable && flashEnabled) Gold else Cream
+                )
+            }
             FloatingActionButton(
                 onClick = {
                     if (cameraReady && !capturing) {
