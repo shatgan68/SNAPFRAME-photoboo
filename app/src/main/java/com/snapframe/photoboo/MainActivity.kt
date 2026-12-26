@@ -123,7 +123,7 @@ private fun SnapFrameApp() {
                 saveTemplate(context,template)
                 if (savedTemplates.none { it.id == template.id }) savedTemplates.add(template)
             },
-            onExport = { exportComposition(context,template,photos) }
+            onExport = { holes -> exportComposition(context,template.copy(holes = holes),photos) }
         )
         Screen.Settings -> SettingsScreen(countdown,{ countdown = it },{ screen = Screen.Welcome })
     }

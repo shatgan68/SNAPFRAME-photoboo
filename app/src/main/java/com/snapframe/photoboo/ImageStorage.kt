@@ -6,6 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -110,12 +114,6 @@ internal fun exportComposition(context: Context, template: PhotoTemplate, photos
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     canvas.drawColor(android.graphics.Color.rgb(247,235,213))
 
-    template.artwork?.let { uri ->
-        decodeImage(context,uri,max(width,height))?.let { artwork ->
-            canvas.drawBitmap(artwork,null,android.graphics.Rect(0,0,width,height),paint)
-            artwork.recycle()
-        }
-    }
     template.holes.forEachIndexed { index,hole ->
         val uri = photos[index] ?: return@forEachIndexed
         val photo = decodeImage(context,uri,4000) ?: return@forEachIndexed
@@ -129,18 +127,27 @@ internal fun exportComposition(context: Context, template: PhotoTemplate, photos
             ((photo.width+cropWidth)/2).toInt().coerceAtMost(photo.width),
             ((photo.height+cropHeight)/2).toInt().coerceAtMost(photo.height)
         )
-        val path = android.graphics.Path().apply {
-            when (hole.shape) {
-                HoleShape.Oval -> addOval(target,android.graphics.Path.Direction.CW)
-                HoleShape.Rounded -> addRoundRect(target,target.width().coerceAtMost(target.height())*.12f,target.width().coerceAtMost(target.height())*.12f,android.graphics.Path.Direction.CW)
-                HoleShape.Rectangle, HoleShape.Heart -> addRect(target,android.graphics.Path.Direction.CW)
-            }
-        }
+        val path = photoOpeningPath(hole,width.toFloat(),height.toFloat())
         val save = canvas.save()
         canvas.clipPath(path)
         canvas.drawBitmap(photo,source,target,paint)
         canvas.restoreToCount(save)
         photo.recycle()
+    }
+
+    template.artwork?.let { uri ->
+        decodeImage(context,uri,max(width,height))?.let { artwork ->
+            val layer = canvas.saveLayer(0f,0f,width.toFloat(),height.toFloat(),null)
+            canvas.drawBitmap(artwork,null,android.graphics.Rect(0,0,width,height),paint)
+            val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+            }
+            template.holes.forEach { hole ->
+                canvas.drawPath(photoOpeningPath(hole,width.toFloat(),height.toFloat()),clearPaint)
+            }
+            canvas.restoreToCount(layer)
+            artwork.recycle()
+        }
     }
 
     val details = ContentValues().apply {
@@ -160,3 +167,22 @@ internal fun exportComposition(context: Context, template: PhotoTemplate, photos
         result.recycle()
     }
 }
+
+private fun photoOpeningPath(hole: PhotoHole,width: Float,height: Float) =
+    Path().apply {
+        val target = RectF(hole.left*width,hole.top*height,hole.right*width,hole.bottom*height)
+        when (hole.shape) {
+            HoleShape.Oval -> addOval(target,Path.Direction.CW)
+            HoleShape.Rounded -> {
+                val radius = target.width().coerceAtMost(target.height())*.12f
+                addRoundRect(target,radius,radius,Path.Direction.CW)
+            }
+            HoleShape.Heart -> {
+                moveTo(target.centerX(),target.bottom)
+                cubicTo(target.left,target.top+target.height()*.5f,target.left,target.top,target.centerX(),target.top+target.height()*.28f)
+                cubicTo(target.right,target.top,target.right,target.top+target.height()*.5f,target.centerX(),target.bottom)
+                close()
+            }
+            HoleShape.Rectangle -> addRect(target,Path.Direction.CW)
+        }
+    }

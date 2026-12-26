@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -190,24 +191,10 @@ internal fun TemplateArtwork(
     }
     Canvas(modifier.then(pointerModifier)) {
         drawRect(if (template.id == "minimal") Color.White else DarkBurgundy)
-        bitmap?.let { drawImage(it.asImageBitmap(),dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt())) }
         template.holes.forEachIndexed { index,hole ->
             val pos = androidx.compose.ui.geometry.Offset(size.width*hole.left,size.height*hole.top)
             val extent = androidx.compose.ui.geometry.Size(size.width*(hole.right-hole.left),size.height*(hole.bottom-hole.top))
-            val target = androidx.compose.ui.geometry.Rect(pos,pos + androidx.compose.ui.geometry.Offset(extent.width,extent.height))
-            val path = Path().apply {
-                when (hole.shape) {
-                    HoleShape.Oval -> addOval(target)
-                    HoleShape.Rounded -> addRoundRect(androidx.compose.ui.geometry.RoundRect(target,androidx.compose.ui.geometry.CornerRadius(extent.minDimension*.12f)))
-                    HoleShape.Heart -> {
-                        moveTo(target.center.x,target.bottom)
-                        cubicTo(target.left,target.top+extent.height*.5f,target.left,target.top,target.center.x,target.top+extent.height*.28f)
-                        cubicTo(target.right,target.top,target.right,target.top+extent.height*.5f,target.center.x,target.bottom)
-                        close()
-                    }
-                    HoleShape.Rectangle -> addRect(target)
-                }
-            }
+            val path = photoOpeningPath(hole,size.width,size.height)
             clipPath(path) {
                 val photo = photoBitmaps[index]
                 if (photo == null) {
@@ -225,13 +212,60 @@ internal fun TemplateArtwork(
                     )
                 }
             }
-            drawRect(if (index == selectedHole) Cream else Gold,pos,extent,style = Stroke(if (index == selectedHole) 3.dp.toPx() else 2.dp.toPx()))
+        }
+        bitmap?.let { artwork ->
+            val layer = drawContext.canvas.saveLayer(
+                androidx.compose.ui.geometry.Rect(0f,0f,size.width,size.height),
+                androidx.compose.ui.graphics.Paint()
+            )
+            try {
+                drawImage(artwork.asImageBitmap(),dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(),size.height.toInt()))
+                template.holes.forEach { hole ->
+                    drawPath(photoOpeningPath(hole,size.width,size.height),Color.Transparent,blendMode = BlendMode.Clear)
+                }
+            } finally {
+                drawContext.canvas.restoreToCount(layer)
+            }
+        }
+        template.holes.forEachIndexed { index,hole ->
+            val pos = androidx.compose.ui.geometry.Offset(size.width*hole.left,size.height*hole.top)
+            val extent = androidx.compose.ui.geometry.Size(size.width*(hole.right-hole.left),size.height*(hole.bottom-hole.top))
+            drawPath(
+                photoOpeningPath(hole,size.width,size.height),
+                if (index == selectedHole) Cream else Gold,
+                style = Stroke(if (index == selectedHole) 3.dp.toPx() else 2.dp.toPx())
+            )
             if (index == selectedHole) {
                 drawCircle(Gold,9.dp.toPx(),pos+androidx.compose.ui.geometry.Offset(extent.width,extent.height))
             }
         }
     }
 }
+
+private fun photoOpeningPath(hole: PhotoHole,width: Float,height: Float) =
+    Path().apply {
+        val left = width*hole.left
+        val top = height*hole.top
+        val right = width*hole.right
+        val bottom = height*hole.bottom
+        val rect = androidx.compose.ui.geometry.Rect(left,top,right,bottom)
+        when (hole.shape) {
+            HoleShape.Oval -> addOval(rect)
+            HoleShape.Rounded -> addRoundRect(
+                androidx.compose.ui.geometry.RoundRect(
+                    rect,
+                    androidx.compose.ui.geometry.CornerRadius(minOf(right-left,bottom-top)*.12f)
+                )
+            )
+            HoleShape.Heart -> {
+                moveTo(rect.center.x,rect.bottom)
+                cubicTo(rect.left,rect.top+(bottom-top)*.5f,rect.left,rect.top,rect.center.x,rect.top+(bottom-top)*.28f)
+                cubicTo(rect.right,rect.top,rect.right,rect.top+(bottom-top)*.5f,rect.center.x,rect.bottom)
+                close()
+            }
+            HoleShape.Rectangle -> addRect(rect)
+        }
+    }
 
 @Composable
 internal fun EditorScreen(
@@ -240,7 +274,7 @@ internal fun EditorScreen(
     onBack: () -> Unit,
     onReplace: (Int) -> Unit,
     onSave: (List<PhotoHole>) -> Unit,
-    onExport: () -> Unit
+    onExport: (List<PhotoHole>) -> Unit
 ) {
     val holes = remember(template.id) { mutableStateListOf<PhotoHole>().also { it.addAll(template.holes) } }
     var active by remember { mutableIntStateOf(0) }
@@ -262,7 +296,8 @@ internal fun EditorScreen(
                 }
             }
         )
-        Text("Drag a photo opening to move it. Drag its gold corner to resize.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
+        Text("Photos sit behind the frame. Adjust openings to edit the cutout mask.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
+        Text("Drag an opening to move it; drag its gold corner to resize.",color = Cream,fontSize = 11.sp,modifier = Modifier.fillMaxWidth(),textAlign = TextAlign.Center)
         Text("PHOTO SLOTS",color = Gold,fontWeight = FontWeight.Bold,modifier = Modifier.padding(horizontal = 16.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             holes.forEachIndexed { index,_ -> FilterChip(active == index,{ active = index },label = { Text("PHOTO ${index+1}") }) }
@@ -294,7 +329,7 @@ internal fun EditorScreen(
             OutlinedButton({ onSave(holes.toList()); message = "Template saved" },Modifier.weight(1f)) { Text("SAVE TEMPLATE") }
         }
         if (message.isNotEmpty()) Text(message,Modifier.fillMaxWidth(),color = Gold,textAlign = TextAlign.Center)
-        Button(onExport,Modifier.fillMaxWidth().padding(12.dp),colors = ButtonDefaults.buttonColors(containerColor = Gold,contentColor = Velvet)) { Text("SAVE FINISHED PHOTO") }
+        Button({ onExport(holes.toList()) },Modifier.fillMaxWidth().padding(12.dp),colors = ButtonDefaults.buttonColors(containerColor = Gold,contentColor = Velvet)) { Text("SAVE FINISHED PHOTO") }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -315,7 +350,7 @@ internal fun SettingsScreen(countdown: Int,onChange: (Int) -> Unit,onBack: () ->
                     Text("SAVE LOCATION",color = Gold,fontWeight = FontWeight.Bold)
                     Text("Pictures/SnapFrame",color = Cream)
                     Text("JPEG · High quality",color = Cream,modifier = Modifier.padding(top = 14.dp))
-                    Text("SNAPFRAME 1.0.3 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
+                    Text("SNAPFRAME 1.0.4 · Offline photo booth",color = Gold,modifier = Modifier.padding(top = 20.dp))
                 }
             }
         }
