@@ -133,13 +133,14 @@ internal fun CameraScreen(
             IconButton(onClick = onGallery) { Icon(Icons.Filled.PhotoLibrary,"Choose from gallery",tint = Cream) }
             FloatingActionButton(
                 onClick = {
-                    automatic = false
-                    remaining = null
-                    takePhoto()
+                    if (cameraReady && !capturing) {
+                        automatic = false
+                        remaining = null
+                        takePhoto()
+                    }
                 },
-                enabled = cameraReady && !capturing,
                 shape = CircleShape,
-                containerColor = Gold,
+                containerColor = if (cameraReady && !capturing) Gold else DarkBurgundy,
                 contentColor = Velvet
             ) { Icon(Icons.Filled.CameraAlt,"Take photo") }
             IconButton(onClick = { facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK }) {
