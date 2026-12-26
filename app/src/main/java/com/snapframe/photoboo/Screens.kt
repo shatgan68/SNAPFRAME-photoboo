@@ -3,6 +3,7 @@ package com.snapframe.photoboo
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,8 +54,12 @@ internal fun WelcomeScreen(onStart: () -> Unit,onGallery: () -> Unit,onSettings:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("SNAPFRAME",color = Gold,fontFamily = FontFamily.Serif,fontWeight = FontWeight.Bold,fontSize = 38.sp)
-        Text("Your memories, beautifully framed.",color = Cream,modifier = Modifier.padding(top = 8.dp,bottom = 24.dp))
+        Image(
+            painter = painterResource(R.drawable.snapframe_logo),
+            contentDescription = "SNAPFRAME photo booth logo",
+            modifier = Modifier.size(248.dp)
+        )
+        Text("Your memories, beautifully framed.",color = Cream,modifier = Modifier.padding(top = 10.dp,bottom = 22.dp))
         Surface(Modifier.fillMaxWidth().height(155.dp),shape = RoundedCornerShape(22.dp),color = DarkBurgundy) {
             Column(horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.Center) {
                 Text("PHOTO BOOTH",color = Gold,fontWeight = FontWeight.Bold)
