@@ -5,14 +5,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Canvas as NativeCanvas
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,7 +25,6 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -47,16 +43,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
@@ -66,19 +55,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.Executor
-import kotlin.math.max
-import kotlin.math.min
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.max
 
 private val Burgundy = Color(0xFF3B0718)
 private val DarkBurgundy = Color(0xFF270813)
 private val Velvet = Color(0xFF16040B)
 private val Gold = Color(0xFFDDB86B)
 private val Cream = Color(0xFFF7EBD5)
+
+enum class HoleShape { Rectangle, Rounded, Oval, Heart }
 
 data class PhotoHole(
     val left: Float,
@@ -88,73 +78,31 @@ data class PhotoHole(
     val shape: HoleShape = HoleShape.Rectangle
 )
 
-enum class HoleShape { Rectangle, Rounded, Oval, Heart }
-
 data class PhotoTemplate(
     val id: String,
     val name: String,
-    val description: String,
     val holes: List<PhotoHole>,
-    val customUri: Uri? = null
+    val customArtwork: Uri? = null
 )
 
-private fun builtInTemplates() = listOf(
-    PhotoTemplate("strip-classic", "Classic Photo Strip", "4 vertical photos", listOf(
-        PhotoHole(.12f,.08f,.88f,.28f), PhotoHole(.12f,.30f,.88f,.50f),
-        PhotoHole(.12f,.52f,.88f,.72f), PhotoHole(.12f,.74f,.88f,.94f)
-    )),
-    PhotoTemplate("strip-double", "Double Photo Strip", "2 photo strips", listOf(
-        PhotoHole(.08f,.08f,.46f,.92f), PhotoHole(.54f,.08f,.92f,.92f)
-    )),
-    PhotoTemplate("four-vertical", "Four-Photo Vertical Strip", "4 portraits", listOf(
-        PhotoHole(.12f,.06f,.88f,.25f), PhotoHole(.12f,.27f,.88f,.46f),
-        PhotoHole(.12f,.48f,.88f,.67f), PhotoHole(.12f,.69f,.88f,.88f)
-    )),
-    PhotoTemplate("grid", "Two-by-Two Photo Grid", "2 x 2 grid", listOf(
-        PhotoHole(.07f,.07f,.48f,.48f), PhotoHole(.52f,.07f,.93f,.48f),
-        PhotoHole(.07f,.52f,.48f,.93f), PhotoHole(.52f,.52f,.93f,.93f)
-    )),
-    PhotoTemplate("portrait-card", "Four-Photo Portrait Card", "portrait card", listOf(
-        PhotoHole(.08f,.07f,.48f,.47f), PhotoHole(.52f,.07f,.92f,.47f),
-        PhotoHole(.08f,.51f,.48f,.91f), PhotoHole(.52f,.51f,.92f,.91f)
-    )),
-    PhotoTemplate("vintage", "Vintage Booth", "3 vintage portraits", listOf(
-        PhotoHole(.10f,.09f,.90f,.31f), PhotoHole(.10f,.36f,.90f,.58f),
-        PhotoHole(.10f,.63f,.90f,.85f)
-    )),
-    PhotoTemplate("minimal", "Minimalist White Frame", "clean 3 slot frame", listOf(
-        PhotoHole(.10f,.09f,.90f,.31f), PhotoHole(.10f,.36f,.90f,.58f),
-        PhotoHole(.10f,.63f,.90f,.85f)
-    )),
-    PhotoTemplate("burgundy-gold", "Burgundy and Gold Frame", "elegant 4 slot frame", listOf(
-        PhotoHole(.08f,.08f,.46f,.46f), PhotoHole(.54f,.08f,.92f,.46f),
-        PhotoHole(.08f,.54f,.46f,.92f), PhotoHole(.54f,.54f,.92f,.92f)
-    )),
-    PhotoTemplate("polaroid", "Polaroid Collection", "4 instant photos", listOf(
-        PhotoHole(.09f,.09f,.46f,.38f), PhotoHole(.54f,.09f,.91f,.38f),
-        PhotoHole(.09f,.62f,.46f,.91f), PhotoHole(.54f,.62f,.91f,.91f)
-    )),
-    PhotoTemplate("celebration", "Celebration Photo Frame", "party 4 photo frame", listOf(
-        PhotoHole(.07f,.08f,.46f,.47f), PhotoHole(.54f,.08f,.93f,.47f),
-        PhotoHole(.07f,.53f,.46f,.92f), PhotoHole(.54f,.53f,.93f,.92f)
-    ))
+private fun builtIns() = listOf(
+    PhotoTemplate("classic", "Classic Photo Strip", listOf(PhotoHole(.12f,.07f,.88f,.27f),PhotoHole(.12f,.29f,.88f,.49f),PhotoHole(.12f,.51f,.88f,.71f),PhotoHole(.12f,.73f,.88f,.93f))),
+    PhotoTemplate("double", "Double Photo Strip", listOf(PhotoHole(.08f,.08f,.46f,.92f),PhotoHole(.54f,.08f,.92f,.92f))),
+    PhotoTemplate("vertical", "Four-Photo Vertical Strip", listOf(PhotoHole(.12f,.06f,.88f,.25f),PhotoHole(.12f,.27f,.88f,.46f),PhotoHole(.12f,.48f,.88f,.67f),PhotoHole(.12f,.69f,.88f,.88f))),
+    PhotoTemplate("grid", "Two-by-Two Photo Grid", listOf(PhotoHole(.07f,.07f,.48f,.48f),PhotoHole(.52f,.07f,.93f,.48f),PhotoHole(.07f,.52f,.48f,.93f),PhotoHole(.52f,.52f,.93f,.93f))),
+    PhotoTemplate("portrait", "Four-Photo Portrait Card", listOf(PhotoHole(.08f,.07f,.48f,.47f),PhotoHole(.52f,.07f,.92f,.47f),PhotoHole(.08f,.51f,.48f,.91f),PhotoHole(.52f,.51f,.92f,.91f))),
+    PhotoTemplate("vintage", "Vintage Booth", listOf(PhotoHole(.10f,.09f,.90f,.31f),PhotoHole(.10f,.36f,.90f,.58f),PhotoHole(.10f,.63f,.90f,.85f))),
+    PhotoTemplate("minimal", "Minimalist White Frame", listOf(PhotoHole(.10f,.09f,.90f,.31f),PhotoHole(.10f,.36f,.90f,.58f),PhotoHole(.10f,.63f,.90f,.85f))),
+    PhotoTemplate("burgundy", "Burgundy and Gold Frame", listOf(PhotoHole(.08f,.08f,.46f,.46f),PhotoHole(.54f,.08f,.92f,.46f),PhotoHole(.08f,.54f,.46f,.92f),PhotoHole(.54f,.54f,.92f,.92f))),
+    PhotoTemplate("polaroid", "Polaroid Collection", listOf(PhotoHole(.09f,.09f,.46f,.38f),PhotoHole(.54f,.09f,.91f,.38f),PhotoHole(.09f,.62f,.46f,.91f),PhotoHole(.54f,.62f,.91f,.91f))),
+    PhotoTemplate("celebration", "Celebration Photo Frame", listOf(PhotoHole(.07f,.08f,.46f,.47f),PhotoHole(.54f,.08f,.93f,.47f),PhotoHole(.07f,.53f,.46f,.92f),PhotoHole(.54f,.53f,.93f,.92f)))
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Gold,
-                    secondary = Gold,
-                    background = Velvet,
-                    surface = DarkBurgundy,
-                    onPrimary = Velvet,
-                    onBackground = Cream,
-                    onSurface = Cream
-                )
-            ) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Gold, background = Velvet, surface = DarkBurgundy, onPrimary = Velvet, onBackground = Cream, onSurface = Cream)) {
                 SnapFrameApp()
             }
         }
@@ -167,696 +115,505 @@ private enum class Screen { Welcome, Library, Camera, Editor, Settings }
 private fun SnapFrameApp() {
     val context = LocalContext.current
     var screen by remember { mutableStateOf(Screen.Welcome) }
-    var selectedTemplate by remember { mutableStateOf(builtInTemplates().first()) }
+    var template by remember { mutableStateOf(builtIns().first()) }
     val photos = remember { mutableStateMapOf<Int, Uri>() }
-    val customTemplates = remember { mutableStateListOf<PhotoTemplate>() }
-    var countdown by remember { mutableStateOf(3) }
-    var galleryTargetIndex by remember { mutableStateOf<Int?>(null) }
+    val savedTemplates = remember { mutableStateListOf<PhotoTemplate>() }
+    var countdown by remember { mutableIntStateOf(3) }
+    var replacementIndex by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(Unit) {
-        customTemplates.clear()
-        customTemplates.addAll(loadCustomTemplates(context))
-    }
+    LaunchedEffect(Unit) { savedTemplates.addAll(loadTemplates(context)) }
 
-    val importTemplate = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            val saved = saveImportedTemplate(context, uri)
-            val template = PhotoTemplate(
-                id = "custom-${System.currentTimeMillis()}",
-                name = "My Imported Frame",
-                description = "Imported JPG or PNG",
-                holes = detectPhotoHoles(context, saved),
-                customUri = saved
-            )
-            customTemplates.add(template)
-            selectedTemplate = template
+            val index = replacementIndex ?: photos.keys.maxOrNull()?.plus(1) ?: 0
+            photos[index.coerceAtMost(template.holes.lastIndex.coerceAtLeast(0))] = uri
+            replacementIndex = null
+        }
+    }
+    val framePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val local = persistArtwork(context, uri)
+            template = PhotoTemplate("custom-${System.currentTimeMillis()}", "Imported Frame", detectHoles(context, local), local)
             photos.clear()
             screen = Screen.Editor
-        }
-    }
-
-    @Composable
-    private fun SnapFrameTopBar(title: String, onBack: (() -> Unit)? = null) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Cream)
-                }
-            }
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                color = Gold,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 24.sp
-            )
-            if (onBack != null) Spacer(modifier = Modifier.width(48.dp))
-        }
-    }
-
-    @Composable
-    private fun WelcomeScreen(
-        onStart: () -> Unit,
-        onLibrary: () -> Unit,
-        onTemplates: () -> Unit,
-        onGallery: () -> Unit,
-        onSettings: () -> Unit
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 42.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("SNAPFRAME", color = Gold, fontSize = 38.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
-                Text("Your memories, beautifully framed.", color = Cream, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp, bottom = 28.dp))
-
-                Surface(
-                    modifier = Modifier.fillMaxWidth().height(190.dp).padding(bottom = 18.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    color = DarkBurgundy,
-                    tonalElevation = 8.dp
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text("PHOTO BOOTH", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("10", color = Cream, fontSize = 52.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
-                        Text("beautiful frame designs", color = Cream)
-                    }
-                }
-
-                GoldButton("STEP INSIDE", onStart)
-                OutlineButton("START A NEW SESSION", onStart)
-                OutlineButton("BROWSE TEMPLATES", onLibrary)
-                OutlineButton("MY TEMPLATES", onTemplates)
-                OutlineButton("GALLERY IMPORT", onGallery)
-                OutlineButton("SETTINGS", onSettings)
-
-                Text("OFFLINE  ·  PRIVATE  ·  INSTANT", color = Gold, fontSize = 10.sp, modifier = Modifier.padding(top = 18.dp))
-            }
-        }
-    }
-
-    @Composable
-    private fun GoldButton(text: String, onClick: () -> Unit) {
-        Button(
-            onClick = onClick,
-            modifier = Modifier.fillMaxWidth().height(58.dp).padding(bottom = 8.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Velvet)
-        ) {
-            Text(text, fontWeight = FontWeight.Bold)
-        }
-    }
-
-    @Composable
-    private fun OutlineButton(text: String, onClick: () -> Unit) {
-        OutlinedButton(
-            onClick = onClick,
-            modifier = Modifier.fillMaxWidth().height(52.dp).padding(bottom = 6.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = Burgundy, contentColor = Cream)
-        ) {
-            Text(text)
-        }
-    }
-
-    @Composable
-    private fun LibraryScreen(
-        templates: List<PhotoTemplate>,
-        onBack: () -> Unit,
-        onUse: (PhotoTemplate) -> Unit,
-        onImport: () -> Unit
-    ) {
-        Column(modifier = Modifier.fillMaxSize().background(Velvet)) {
-            SnapFrameTopBar("TEMPLATE LIBRARY", onBack)
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                GoldButton("IMPORT YOUR FRAME", onImport)
-            }
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(templates) { template ->
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = DarkBurgundy,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(.72f).clickable { onUse(template) }
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            TemplatePreview(
-                                template = template,
-                                photos = emptyMap(),
-                                modifier = Modifier.weight(1f).fillMaxWidth()
-                            )
-                            Text(template.name, color = Cream, fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                            Text(template.description, color = Gold, fontSize = 10.sp)
-                        }
-                    }
-                }
-
-                @Composable
-                private fun TemplatePreview(
-                    template: PhotoTemplate,
-                    photos: Map<Int, Uri>,
-                    modifier: Modifier = Modifier
-                ) {
-                    val context = LocalContext.current
-                    val customBitmap = remember(template.customUri) {
-                        template.customUri?.let { uri ->
-                            try {
-                                context.contentResolver.openInputStream(uri)?.use { stream ->
-                                    BitmapFactory.decodeStream(stream)
-                                }
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
-                    }
-
-                    Canvas(modifier = modifier) {
-                        val w = size.width
-                        val h = size.height
-                        val background = if (template.id.contains("minimal")) Color.White else
-                            if (template.id.contains("burgundy")) Color(0xFF270813) else
-                                if (template.id.contains("celebration")) Color(0xFFD7B46A) else DarkBurgundy
-                        drawRect(background)
-
-                        customBitmap?.let { bitmap ->
-                            drawImage(bitmap.asImageBitmap(), dstSize = androidx.compose.ui.unit.IntSize(w.toInt(), h.toInt()))
-                        }
-
-                        template.holes.forEachIndexed { index, hole ->
-                            val left = w * hole.left
-                            val top = h * hole.top
-                            val holeWidth = w * (hole.right - hole.left)
-                            val holeHeight = h * (hole.bottom - hole.top)
-                            val rect = Rect(left, top, left + holeWidth, top + holeHeight)
-                            drawRoundRect(
-                                color = if (hole.shape == HoleShape.Rounded) Color(0x55FFFFFF) else Color(0x66270A16),
-                                topLeft = rect.topLeft,
-                                size = rect.size,
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(
-                                    if (hole.shape == HoleShape.Rounded) holeWidth.coerceAtMost(holeHeight) * .12f else 0f
-                                )
-                            )
-                            drawRect(
-                                color = Color(0x66DDB86B),
-                                topLeft = rect.topLeft,
-                                size = rect.size,
-                                style = Stroke(width = 2.dp.toPx())
-                            )
-                        }
-                    }
-                }
-
-                @Composable
-                private fun CameraScreen(
-                    template: PhotoTemplate,
-                    photos: MutableMap<Int, Uri>,
-                    countdown: Int,
-                    onBack: () -> Unit,
-                    onComplete: () -> Unit,
-                    onGalleryImport: () -> Unit
-                ) {
-                    val context = LocalContext.current
-                    val lifecycleOwner = LocalLifecycleOwner.current
-                    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-                    val imageCapture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
-                    var lensFacing by remember { mutableStateOf(CameraSelector.LENS_FACING_BACK) }
-                    var countdownRemaining by remember { mutableStateOf<Int?>(null) }
-                    var status by remember { mutableStateOf("PHOTO ${photos.size + 1} OF ${template.holes.size}") }
-                    var previewView by remember { mutableStateOf<PreviewView?>(null) }
-
-                    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                        status = if (it) "Camera ready" else "Camera permission is required"
-                    }
-
-                    LaunchedEffect(Unit) {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    }
-
-                    @Composable
-                    private fun EditorScreen(
-                        template: PhotoTemplate,
-                        photos: MutableMap<Int, Uri>,
-                        onBack: () -> Unit,
-                        onSaveTemplate: (List<PhotoHole>) -> Unit,
-                        onExport: () -> Unit,
-                        onReplace: (Int) -> Unit
-                    ) {
-                        val holes = remember(template) { mutableStateListOf<PhotoHole>().also { it.addAll(template.holes) } }
-                        var selectedIndex by remember(template) { mutableStateOf(0) }
-                        var shape by remember { mutableStateOf(HoleShape.Rectangle) }
-                        var status by remember { mutableStateOf("") }
-
-                        Column(modifier = Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
-                            SnapFrameTopBar("FINAL COMPOSITION", onBack)
-                            TemplatePreview(
-                                template = template.copy(holes = holes),
-                                photos = photos,
-                                modifier = Modifier.fillMaxWidth().height(420.dp).padding(16.dp)
-                            )
-                            Text(
-                                text = "PHOTO SLOTS",
-                                color = Gold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                holes.forEachIndexed { index, _ ->
-                                    FilterChip(
-                                        selected = selectedIndex == index,
-                                        onClick = { selectedIndex = index },
-                                        label = { Text("${index + 1}", color = if (selectedIndex == index) Velvet else Cream) }
-                                    )
-                                }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { onReplace(selectedIndex) }, modifier = Modifier.weight(1f)) { Text("REPLACE") }
-                                Button(onClick = { onSaveTemplate(holes.toList()); status = "Template saved" }, modifier = Modifier.weight(1f)) { Text("SAVE") }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    holes.add(PhotoHole(.10f,.10f,.90f,.30f, shape))
-                                    selectedIndex = holes.lastIndex
-                                    status = "Photo space added"
-                                }, modifier = Modifier.weight(1f)) { Text("ADD SPACE") }
-                                OutlinedButton(onClick = {
-                                    if (holes.isNotEmpty()) {
-                                        val index = selectedIndex.coerceIn(0, holes.lastIndex)
-                                        holes.removeAt(index)
-                                        selectedIndex = 0.coerceAtMost(holes.lastIndex)
-                                        status = "Photo space deleted"
-                                    }
-                                }, modifier = Modifier.weight(1f)) { Text("DELETE") }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                HoleShape.values().forEach { holeShape ->
-                                    FilterChip(
-                                        selected = shape == holeShape,
-                                        onClick = {
-                                            shape = holeShape
-                                            if (selectedIndex in holes.indices) {
-                                                holes[selectedIndex] = holes[selectedIndex].copy(shape = holeShape)
-                                            }
-                                        },
-                                        label = { Text(holeShape.name) }
-                                    )
-                                }
-                            }
-                            if (status.isNotEmpty()) Text(status, color = Gold, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-                            GoldButton("SAVE & SHARE") {
-                                onExport()
-                                status = "Saved to Pictures/SnapFrame"
-                            }
-                            Spacer(modifier = Modifier.height(18.dp))
-                        }
-                    }
-
-                    @Composable
-                    private fun SettingsScreen(countdown: Int, onCountdownChange: (Int) -> Unit, onBack: () -> Unit) {
-                        Column(modifier = Modifier.fillMaxSize().background(Velvet)) {
-                            SnapFrameTopBar("SETTINGS", onBack)
-                            Column(modifier = Modifier.padding(18.dp).verticalScroll(rememberScrollState())) {
-                                Text("DEFAULT COUNTDOWN", color = Gold, fontWeight = FontWeight.Bold)
-                                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(0,3,5,10).forEach { value ->
-                                        FilterChip(
-                                            selected = countdown == value,
-                                            onClick = { onCountdownChange(value) },
-                                            label = { Text(if (value == 0) "Off" else "${value}s") }
-                                        )
-                                    }
-                                }
-                                Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = DarkBurgundy) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Text("SAVE LOCATION", color = Gold, fontWeight = FontWeight.Bold)
-                                        Text("Pictures/SnapFrame", color = Cream, modifier = Modifier.padding(top = 6.dp))
-                                        Text("EXPORT FORMAT", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-                                        Text("High-quality JPEG", color = Cream, modifier = Modifier.padding(top = 6.dp))
-                                        Text("SNAPFRAME 1.0", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
-                                        Text("Offline photo booth editor", color = Cream, modifier = Modifier.padding(top = 6.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    private fun saveImportedTemplate(context: Context, uri: Uri): Uri {
-                        val folder = File(context.filesDir, "imports").apply { mkdirs() }
-                        val file = File(folder, "frame-${System.currentTimeMillis()}.png")
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(file).use { output -> input.copyTo(output) }
-                        }
-                        return Uri.fromFile(file)
-                    }
-
-                    private fun detectPhotoHoles(context: Context, uri: Uri): List<PhotoHole> {
-                        val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                        if (bitmap == null) return fourPhotoGrid()
-                        val w = 120
-                        val h = 180
-                        val small = Bitmap.createScaledBitmap(bitmap, w, h, true)
-                        val transparent = mutableListOf<Pair<Int, Int>>()
-                        for (y in 0 until h) for (x in 0 until w) {
-                            val pixel = small.getPixel(x, y)
-                            val alpha = (pixel ushr 24) and 0xff
-                            val red = (pixel shr 16) and 0xff
-                            val green = (pixel shr 8) and 0xff
-                            val blue = pixel and 0xff
-                            if (alpha < 20 || (red > 235 && green > 235 && blue > 235)) transparent.add(x to y)
-                        }
-                        small.recycle()
-                        if (transparent.isEmpty()) return fourPhotoGrid()
-
-                        val xs = transparent.map { it.first }
-                        val ys = transparent.map { it.second }
-                        val minX = xs.minOrNull() ?: 0
-                        val maxX = xs.maxOrNull() ?: w
-                        val minY = ys.minOrNull() ?: 0
-                        val maxY = ys.maxOrNull() ?: h
-                        val bw = maxX - minX
-                        val bh = maxY - minY
-                        return if (bw.toFloat() / w > .45f && bh.toFloat() / h > .45f)
-                            fourPhotoGrid()
-                        else listOf(
-                            PhotoHole(minX.toFloat()/w, minY.toFloat()/h, (maxX+1).toFloat()/w, (maxY+1).toFloat()/h)
-                        )
-                    }
-
-                    private fun fourPhotoGrid() = listOf(
-                        PhotoHole(.10f,.08f,.90f,.27f), PhotoHole(.10f,.30f,.90f,.49f),
-                        PhotoHole(.10f,.52f,.90f,.71f), PhotoHole(.10f,.74f,.90f,.93f)
-                    )
-
-                    private fun saveTemplate(context: Context, template: PhotoTemplate) {
-                        val folder = File(context.filesDir, "templates").apply { mkdirs() }
-                        val data = JSONObject().apply {
-                            put("id", template.id)
-                            put("name", template.name)
-                            put("description", template.description)
-                            put("customUri", template.customUri?.toString())
-                            put("holes", JSONArray().apply {
-                                template.holes.forEach { hole ->
-                                    put(JSONObject().apply {
-                                        put("left", hole.left.toDouble())
-                                        put("top", hole.top.toDouble())
-                                        put("right", hole.right.toDouble())
-                                        put("bottom", hole.bottom.toDouble())
-                                        put("shape", hole.shape.name)
-                                    })
-                                }
-                            })
-                        }
-                        File(folder, "${template.id}.json").writeText(data.toString())
-                    }
-
-                    private fun loadCustomTemplates(context: Context): List<PhotoTemplate> {
-                        val folder = File(context.filesDir, "templates")
-                        if (!folder.exists()) return emptyList()
-                        return folder.listFiles { file -> file.extension == "json" }.orEmpty().mapNotNull { file ->
-                            try {
-                                val data = JSONObject(file.readText())
-                                val holes = mutableListOf<PhotoHole>()
-                                val array = data.getJSONArray("holes")
-                                for (i in 0 until array.length()) {
-                                    val hole = array.getJSONObject(i)
-                                    holes.add(
-                                        PhotoHole(
-                                            hole.getDouble("left").toFloat(),
-                                            hole.getDouble("top").toFloat(),
-                                            hole.getDouble("right").toFloat(),
-                                            hole.getDouble("bottom").toFloat(),
-                                            try { HoleShape.valueOf(hole.optString("shape","Rectangle")) } catch (_: Exception) { HoleShape.Rectangle }
-                                        )
-                                    )
-                                }
-                                val uriText = data.optString("customUri", "")
-                                PhotoTemplate(
-                                    data.optString("id", file.nameWithoutExtension),
-                                    data.optString("name", "Saved Template"),
-                                    data.optString("description", "Saved custom template"),
-                                    holes,
-                                    if (uriText.isNotEmpty()) Uri.parse(uriText) else null
-                                )
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
-                    }
-
-                    private fun exportComposition(context: Context, template: PhotoTemplate, photos: Map<Int, Uri>) {
-                        val width = 1200
-                        val height = if (template.holes.size <= 2) 1800 else 1600
-                        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        val canvas = AndroidCanvas(result)
-                        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                        paint.color = if (template.id.contains("burgundy")) 0xFF270813.toInt() else 0xFFF7EBD5.toInt()
-                        canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),paint)
-
-                        template.customUri?.let { uri ->
-                            try {
-                                context.contentResolver.openInputStream(uri)?.use { stream ->
-                                    BitmapFactory.decodeStream(stream)?.let { custom ->
-                                        canvas.drawBitmap(custom, null, android.graphics.Rect(0,0,width,height), paint)
-                                    }
-                                }
-                            } catch (_: Exception) {}
-                        }
-
-                        template.holes.forEachIndexed { index, hole ->
-                            val target = android.graphics.RectF(
-                                hole.left * width, hole.top * height,
-                                hole.right * width, hole.bottom * height
-                            )
-                            val uri = photos[index] ?: return@forEachIndexed
-                            try {
-                                val photo = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return@forEachIndexed
-                                val scale = max(target.width()/photo.width, target.height()/photo.height)
-                                val srcWidth = target.width()/scale
-                                val srcHeight = target.height()/scale
-                                val sx = ((photo.width-srcWidth)/2f).coerceAtLeast(0f)
-                                val sy = ((photo.height-srcHeight)/2f).coerceAtLeast(0f)
-                                val src = android.graphics.Rect(
-                                    sx.toInt(),
-                                    sy.toInt(),
-                                    (sx+srcWidth).toInt().coerceAtMost(photo.width),
-                                    (sy+srcHeight).toInt().coerceAtMost(photo.height)
-                                )
-                                val save = canvas.save()
-                                val path = android.graphics.Path().apply {
-                                    val rect = android.graphics.RectF(target)
-                                    when (hole.shape) {
-                                        HoleShape.Oval -> addOval(rect, android.graphics.Path.Direction.CW)
-                                        HoleShape.Rounded -> addRoundRect(rect, target.width().coerceAtMost(target.height())*.12f, target.width().coerceAtMost(target.height())*.12f, android.graphics.Path.Direction.CW)
-                                        HoleShape.Heart -> addRect(rect, android.graphics.Path.Direction.CW)
-                                        HoleShape.Rectangle -> addRect(rect, android.graphics.Path.Direction.CW)
-                                    }
-                                }
-                                canvas.clipPath(path)
-                                canvas.drawBitmap(photo, src, target, paint)
-                                canvas.restoreToCount(save)
-                                photo.recycle()
-                            } catch (_: Exception) {}
-                        }
-
-                        val values = ContentValues().apply {
-                            put(MediaStore.Images.Media.DISPLAY_NAME, "SNAPFRAME_${System.currentTimeMillis()}.jpg")
-                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SnapFrame")
-                        }
-                        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-                        context.contentResolver.openOutputStream(uri)?.use { stream ->
-                            result.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-                        }
-                        result.recycle()
-                    }
-
-                    LaunchedEffect(lensFacing, previewView) {
-                        val view = previewView ?: return@LaunchedEffect
-                        val providerFuture = ProcessCameraProvider.getInstance(context)
-                        providerFuture.addListener({
-                            val provider = providerFuture.get()
-                            cameraProvider = provider
-                            val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
-                            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-                            try {
-                                provider.unbindAll()
-                                provider.bindToLifecycle(lifecycleOwner, selector, preview, imageCapture)
-                            } catch (_: Exception) {
-                                status = "Unable to start camera"
-                            }
-                        }, ContextCompat.getMainExecutor(context))
-                    }
-
-                    fun takeCapture() {
-                        val nextIndex = photos.size.coerceAtMost(template.holes.lastIndex.coerceAtLeast(0))
-                        val file = File(context.cacheDir, "snapframe-${System.currentTimeMillis()}.jpg")
-                        val output = ImageCapture.OutputFileOptions.Builder(file).build()
-                        imageCapture.takePicture(
-                            output,
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                    photos[nextIndex] = Uri.fromFile(file)
-                                    status = if (nextIndex + 1 >= template.holes.size) "PHOTO BOOTH COMPLETE" else "PHOTO ${nextIndex + 2} OF ${template.holes.size}"
-                                }
-                                override fun onError(exception: ImageCaptureException) {
-                                    status = "Capture failed: ${exception.message}"
-                                }
-                            }
-                        )
-                    }
-
-                    LaunchedEffect(countdownRemaining) {
-                        val remaining = countdownRemaining
-                        if (remaining != null) {
-                            if (remaining > 0) {
-                                status = remaining.toString()
-                                kotlinx.coroutines.delay(1000)
-                                countdownRemaining = remaining - 1
-                            } else {
-                                countdownRemaining = null
-                                takeCapture()
-                            }
-                        }
-                    }
-
-                    Column(modifier = Modifier.fillMaxSize().background(Velvet)) {
-                        SnapFrameTopBar(status, onBack)
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(20.dp))) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PreviewView(ctx).also { view ->
-                                        previewView = view
-                                        view.scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            countdownRemaining?.let { remaining ->
-                                if (remaining > 0) {
-                                    Text(
-                                        remaining.toString(),
-                                        modifier = Modifier.align(Alignment.Center),
-                                        color = Gold,
-                                        fontSize = 88.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = onGalleryImport) {
-                                Icon(Icons.Filled.PhotoLibrary, contentDescription = "Import from gallery", tint = Cream)
-                            }
-                            FloatingActionButton(
-                                onClick = {
-                                    if (photos.size >= template.holes.size) onComplete()
-                                    else if (countdown > 0) countdownRemaining = countdown else takeCapture()
-                                },
-                                shape = CircleShape,
-                                containerColor = Gold,
-                                contentColor = Velvet,
-                                modifier = Modifier.size(76.dp)
-                            ) {
-                                Icon(Icons.Filled.CameraAlt, contentDescription = "Take photo", modifier = Modifier.size(34.dp))
-                            }
-                            IconButton(onClick = {
-                                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-                            }) {
-                                Icon(Icons.Filled.Cameraswitch, contentDescription = "Switch camera", tint = Cream)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    val galleryImport = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            val active = galleryTargetIndex
-                ?: photos.keys.maxOrNull()?.plus(1)
-                ?: 0
-            photos[active.coerceAtMost(selectedTemplate.holes.lastIndex.coerceAtLeast(0))] = uri
-            galleryTargetIndex = null
         }
     }
 
     when (screen) {
         Screen.Welcome -> WelcomeScreen(
             onStart = { screen = Screen.Library },
-            onLibrary = { screen = Screen.Library },
             onTemplates = { screen = Screen.Library },
-            onGallery = { galleryImport.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onGallery = { replacementIndex = null; photoPicker.launch(imageRequest()) },
             onSettings = { screen = Screen.Settings }
         )
         Screen.Library -> LibraryScreen(
-            templates = builtInTemplates() + customTemplates,
+            templates = builtIns() + savedTemplates,
             onBack = { screen = Screen.Welcome },
-            onUse = { template ->
-                selectedTemplate = template
-                photos.clear()
-                screen = Screen.Camera
-            },
-            onImport = {
-                importTemplate.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
+            onImport = { framePicker.launch(imageRequest()) },
+            onUse = { template = it; photos.clear(); screen = Screen.Camera }
         )
         Screen.Camera -> CameraScreen(
-            template = selectedTemplate,
+            template = template,
             photos = photos,
             countdown = countdown,
             onBack = { screen = Screen.Library },
-            onComplete = { screen = Screen.Editor },
-            onGalleryImport = {
-                galleryTargetIndex = null
-                galleryImport.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
+            onDone = { screen = Screen.Editor },
+            onGallery = { replacementIndex = null; photoPicker.launch(imageRequest()) }
         )
         Screen.Editor -> EditorScreen(
-            template = selectedTemplate,
+            template = template,
             photos = photos,
             onBack = { screen = Screen.Camera },
-            onSaveTemplate = { editedHoles ->
-                selectedTemplate = selectedTemplate.copy(holes = editedHoles)
-                saveTemplate(context, selectedTemplate)
-                if (selectedTemplate !in customTemplates) customTemplates.add(selectedTemplate)
+            onReplace = { index -> replacementIndex = index; photoPicker.launch(imageRequest()) },
+            onSave = { holes ->
+                template = template.copy(holes = holes)
+                saveTemplate(context, template)
+                if (savedTemplates.none { it.id == template.id }) savedTemplates.add(template)
             },
-            onExport = { exportComposition(context, selectedTemplate, photos) },
-            onReplace = { index ->
-                galleryTargetIndex = index
-                galleryImport.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            onExport = { exportComposition(context, template, photos) }
+        )
+        Screen.Settings -> SettingsScreen(countdown, { countdown = it }, { screen = Screen.Welcome })
+    }
+}
+
+private fun imageRequest() = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+
+@Composable
+private fun Header(title: String, onBack: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Cream)
             }
-        )
-        Screen.Settings -> SettingsScreen(
-            countdown = countdown,
-            onCountdownChange = { countdown = it },
-            onBack = { screen = Screen.Welcome }
-        )
+        }
+        Text(title, Modifier.weight(1f), color = Gold, textAlign = TextAlign.Center, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+        if (onBack != null) Spacer(Modifier.width(48.dp))
+    }
+}
+
+@Composable
+private fun WelcomeScreen(onStart: () -> Unit, onTemplates: () -> Unit, onGallery: () -> Unit, onSettings: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("SNAPFRAME", color = Gold, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 38.sp)
+        Text("Your memories, beautifully framed.", color = Cream, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp, bottom = 28.dp))
+        Surface(Modifier.fillMaxWidth().height(180.dp), shape = RoundedCornerShape(24.dp), color = DarkBurgundy) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text("PHOTO BOOTH", color = Gold, fontWeight = FontWeight.Bold)
+                Text("10", color = Cream, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 52.sp)
+                Text("beautiful frame designs", color = Cream)
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        Button(onStart, Modifier.fillMaxWidth().height(58.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Velvet)) {
+            Text("STEP INSIDE", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
+        WelcomeButton("START A NEW SESSION", onStart)
+        WelcomeButton("BROWSE TEMPLATES", onTemplates)
+        WelcomeButton("MY TEMPLATES", onTemplates)
+        WelcomeButton("GALLERY IMPORT", onGallery)
+        WelcomeButton("SETTINGS", onSettings)
+        Text("OFFLINE · PRIVATE · INSTANT", color = Gold, fontSize = 10.sp, modifier = Modifier.padding(top = 16.dp))
+    }
+}
+
+@Composable
+private fun WelcomeButton(text: String, action: () -> Unit) {
+    OutlinedButton(
+        onClick = action,
+        modifier = Modifier.fillMaxWidth().padding(top = 7.dp).height(50.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Burgundy, contentColor = Cream)
+    ) { Text(text) }
+}
+
+@Composable
+private fun LibraryScreen(
+    templates: List<PhotoTemplate>,
+    onBack: () -> Unit,
+    onImport: () -> Unit,
+    onUse: (PhotoTemplate) -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(Velvet)) {
+        Header("TEMPLATE LIBRARY", onBack)
+        Button(onImport, Modifier.fillMaxWidth().padding(horizontal = 12.dp), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Velvet)) {
+            Text("IMPORT YOUR OWN FRAME")
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(templates) { item ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(.72f).clickable { onUse(item) },
+                    shape = RoundedCornerShape(18.dp),
+                    color = DarkBurgundy
+                ) {
+                    Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        TemplateArtwork(item, Modifier.weight(1f).fillMaxWidth())
+                        Text(item.name, color = Cream, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                        Text("${item.holes.size} photo spaces", color = Gold, fontSize = 10.sp)
+                        Text("USE TEMPLATE", color = Cream, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateArtwork(template: PhotoTemplate, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val image = remember(template.customArtwork) {
+        template.customArtwork?.let { uri ->
+            try { context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } }
+            catch (_: Exception) { null }
+        }
+    }
+
+    @Composable
+    private fun CameraScreen(
+        template: PhotoTemplate,
+        photos: MutableMap<Int, Uri>,
+        countdown: Int,
+        onBack: () -> Unit,
+        onDone: () -> Unit,
+        onGallery: () -> Unit
+    ) {
+        val context = LocalContext.current
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val capture = remember { ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build() }
+        var facing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+        var previewView by remember { mutableStateOf<PreviewView?>(null) }
+        var remaining by remember { mutableStateOf<Int?>(null) }
+        var message by remember { mutableStateOf("") }
+        var permissionGranted by remember {
+            mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+
+        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            permissionGranted = it
+            if (!it) message = "Camera permission is required."
+        }
+        LaunchedEffect(Unit) { if (!permissionGranted) permission.launch(Manifest.permission.CAMERA) }
+
+        LaunchedEffect(previewView, facing, permissionGranted) {
+            val view = previewView ?: return@LaunchedEffect
+            if (!permissionGranted) return@LaunchedEffect
+            val future = ProcessCameraProvider.getInstance(context)
+            future.addListener({
+                val provider = future.get()
+                try {
+                    provider.unbindAll()
+                    val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.Builder().requireLensFacing(facing).build(), preview, capture)
+                } catch (_: Exception) { message = "Camera unavailable on this device." }
+            }, ContextCompat.getMainExecutor(context))
+        }
+
+        fun capturePhoto() {
+            if (photos.size >= template.holes.size) {
+                onDone()
+                return
+            }
+            val index = photos.size.coerceIn(0, template.holes.lastIndex)
+            val file = File(context.cacheDir, "capture-${System.currentTimeMillis()}.jpg")
+            val options = ImageCapture.OutputFileOptions.Builder(file).build()
+            capture.takePicture(options, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    photos[index] = Uri.fromFile(file)
+                    message = "PHOTO ${photos.size} OF ${template.holes.size}"
+                    if (photos.size == template.holes.size) onDone()
+                }
+                override fun onError(error: ImageCaptureException) { message = "Capture failed: ${error.message}" }
+            })
+        }
+
+        LaunchedEffect(remaining) {
+            val count = remaining ?: return@LaunchedEffect
+            if (count > 0) {
+                message = count.toString()
+                delay(1000)
+                remaining = count - 1
+            } else {
+                remaining = null
+                capturePhoto()
+            }
+        }
+
+        Column(Modifier.fillMaxSize().background(Velvet)) {
+            Header(if (message.toIntOrNull() != null) message else "PHOTO ${photos.size + 1} OF ${template.holes.size}", onBack)
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
+                if (permissionGranted) {
+                    AndroidView(
+                        factory = { ctx -> PreviewView(ctx).also { previewView = it; it.scaleType = PreviewView.ScaleType.FILL_CENTER } },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text("Allow camera access to start your photo session.", color = Cream, modifier = Modifier.align(Alignment.Center))
+                }
+                if (remaining != null && remaining!! > 0) {
+                    Text("$remaining", color = Gold, fontSize = 88.sp, modifier = Modifier.align(Alignment.Center))
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onGallery) { Icon(Icons.Filled.PhotoLibrary, "Choose from gallery", tint = Cream) }
+                FloatingActionButton(
+                    onClick = { if (countdown == 0) capturePhoto() else remaining = countdown },
+                    shape = CircleShape,
+                    containerColor = Gold,
+                    contentColor = Velvet
+                ) { Icon(Icons.Filled.CameraAlt, "Take photo") }
+                IconButton(onClick = { facing = if (facing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK }) {
+                    Icon(Icons.Filled.Cameraswitch, "Switch camera", tint = Cream)
+                }
+            }
+            if (message.startsWith("Capture failed") || message.startsWith("Camera unavailable")) {
+                Text(message, color = Gold, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            }
+        }
+    }
+
+    @Composable
+    private fun EditorScreen(
+        template: PhotoTemplate,
+        photos: MutableMap<Int, Uri>,
+        onBack: () -> Unit,
+        onReplace: (Int) -> Unit,
+        onSave: (List<PhotoHole>) -> Unit,
+        onExport: () -> Unit
+    ) {
+        val holes = remember(template.id) { mutableStateListOf<PhotoHole>().also { it.addAll(template.holes) } }
+        var active by remember { mutableIntStateOf(0) }
+        var selectedShape by remember { mutableStateOf(HoleShape.Rectangle) }
+        var notice by remember { mutableStateOf("") }
+
+        Column(Modifier.fillMaxSize().background(Velvet).verticalScroll(rememberScrollState())) {
+            Header("PHOTO REVIEW", onBack)
+            TemplateArtwork(template.copy(holes = holes), Modifier.fillMaxWidth().height(430.dp).padding(16.dp))
+            Text("PHOTO SLOTS", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                holes.forEachIndexed { index, _ ->
+                    FilterChip(active == index, { active = index }, label = { Text("PHOTO ${index + 1}") })
+                }
+            }
+
+            @Composable
+            private fun SettingsScreen(countdown: Int, onChange: (Int) -> Unit, onBack: () -> Unit) {
+                Column(Modifier.fillMaxSize().background(Velvet)) {
+                    Header("SETTINGS", onBack)
+                    Column(Modifier.padding(18.dp)) {
+                        Text("DEFAULT COUNTDOWN", color = Gold, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0,3,5,10).forEach { value ->
+                                FilterChip(countdown == value, { onChange(value) }, label = { Text(if (value == 0) "OFF" else "${value}s") })
+                            }
+                        }
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = DarkBurgundy) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("SAVE LOCATION", color = Gold, fontWeight = FontWeight.Bold)
+                                Text("Pictures/SnapFrame", color = Cream)
+                                Text("EXPORT FORMAT", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
+                                Text("High-quality JPEG", color = Cream)
+                                Text("SNAPFRAME 1.0 · Offline photo booth", color = Gold, modifier = Modifier.padding(top = 20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            private fun persistArtwork(context: Context, source: Uri): Uri {
+                val file = File(context.filesDir, "frame-${System.currentTimeMillis()}.image")
+                context.contentResolver.openInputStream(source)?.use { input ->
+                    FileOutputStream(file).use { output -> input.copyTo(output) }
+                } ?: throw IllegalArgumentException("Couldn't read selected artwork")
+                return Uri.fromFile(file)
+            }
+
+            private fun decode(context: Context, uri: Uri, maxSize: Int = 2400): Bitmap? {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / sample > maxSize || bounds.outHeight / sample > maxSize) sample *= 2
+                return context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            }
+
+            private fun detectHoles(context: Context, uri: Uri): List<PhotoHole> {
+                val bitmap = decode(context, uri, 1000) ?: return fourSlots()
+                val width = 100
+                val height = (bitmap.height * (width.toFloat() / bitmap.width)).toInt().coerceIn(1, 400)
+                val small = Bitmap.createScaledBitmap(bitmap, width, height, true)
+                val alphaPixels = mutableListOf<Pair<Int, Int>>()
+                for (y in 0 until height) for (x in 0 until width) {
+                    val color = small.getPixel(x, y)
+                    if ((color ushr 24) < 24) alphaPixels.add(x to y)
+                }
+                small.recycle()
+                bitmap.recycle()
+
+                if (alphaPixels.size < width * height / 50) return fourSlots()
+                val minX = alphaPixels.minOf { it.first }
+                val maxX = alphaPixels.maxOf { it.first } + 1
+                val minY = alphaPixels.minOf { it.second }
+                val maxY = alphaPixels.maxOf { it.second } + 1
+                if ((maxX-minX).toFloat()/width > .85f && (maxY-minY).toFloat()/height > .85f) return fourSlots()
+                return listOf(PhotoHole(minX.toFloat()/width,minY.toFloat()/height,maxX.toFloat()/width,maxY.toFloat()/height))
+            }
+
+            private fun fourSlots() = listOf(
+                PhotoHole(.10f,.08f,.90f,.27f), PhotoHole(.10f,.30f,.90f,.49f),
+                PhotoHole(.10f,.52f,.90f,.71f), PhotoHole(.10f,.74f,.90f,.93f)
+            )
+
+            private fun saveTemplate(context: Context, template: PhotoTemplate) {
+                val folder = File(context.filesDir, "templates").apply { mkdirs() }
+                val json = JSONObject().apply {
+                    put("id", template.id)
+                    put("name", template.name)
+                    put("artwork", template.customArtwork?.toString() ?: "")
+                    put("holes", JSONArray().apply {
+                        template.holes.forEach { hole ->
+                            put(JSONObject().apply {
+                                put("left", hole.left.toDouble())
+                                put("top", hole.top.toDouble())
+                                put("right", hole.right.toDouble())
+                                put("bottom", hole.bottom.toDouble())
+                                put("shape", hole.shape.name)
+                            })
+                        }
+                    })
+                }
+                File(folder, "${template.id}.json").writeText(json.toString())
+            }
+
+            private fun loadTemplates(context: Context): List<PhotoTemplate> {
+                val folder = File(context.filesDir, "templates")
+                return folder.listFiles { file -> file.extension == "json" }.orEmpty().mapNotNull { file ->
+                    try {
+                        val json = JSONObject(file.readText())
+                        val array = json.getJSONArray("holes")
+                        val holes = (0 until array.length()).map { index ->
+                            val item = array.getJSONObject(index)
+                            PhotoHole(
+                                item.getDouble("left").toFloat(),
+                                item.getDouble("top").toFloat(),
+                                item.getDouble("right").toFloat(),
+                                item.getDouble("bottom").toFloat(),
+                                runCatching { HoleShape.valueOf(item.optString("shape")) }.getOrDefault(HoleShape.Rectangle)
+                            )
+                        }
+                        val artwork = json.optString("artwork", "")
+                        PhotoTemplate(json.getString("id"), json.getString("name"), holes, artwork.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                    } catch (_: Exception) { null }
+                }
+            }
+
+            private fun exportComposition(context: Context, template: PhotoTemplate, photos: Map<Int, Uri>) {
+                val width = 1200
+                val height = 1800
+                val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val canvas = NativeCanvas(result)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                paint.color = android.graphics.Color.rgb(247,235,213)
+                canvas.drawColor(paint.color)
+
+                template.customArtwork?.let { artwork ->
+                    decode(context, artwork, max(width,height))?.let { bitmap ->
+                        canvas.drawBitmap(bitmap, null, android.graphics.Rect(0,0,width,height), paint)
+                        bitmap.recycle()
+                    }
+                }
+
+                template.holes.forEachIndexed { index, hole ->
+                    val uri = photos[index] ?: return@forEachIndexed
+                    val photo = decode(context, uri, 4000) ?: return@forEachIndexed
+                    val target = android.graphics.RectF(hole.left*width,hole.top*height,hole.right*width,hole.bottom*height)
+                    val scale = max(target.width()/photo.width,target.height()/photo.height)
+                    val cropW = target.width()/scale
+                    val cropH = target.height()/scale
+                    val src = android.graphics.Rect(
+                        ((photo.width-cropW)/2).toInt().coerceAtLeast(0),
+                        ((photo.height-cropH)/2).toInt().coerceAtLeast(0),
+                        ((photo.width+cropW)/2).toInt().coerceAtMost(photo.width),
+                        ((photo.height+cropH)/2).toInt().coerceAtMost(photo.height)
+                    )
+                    val path = android.graphics.Path().apply {
+                        when (hole.shape) {
+                            HoleShape.Oval -> addOval(target, android.graphics.Path.Direction.CW)
+                            HoleShape.Rounded -> addRoundRect(target,target.width().coerceAtMost(target.height())*.12f,target.width().coerceAtMost(target.height())*.12f,android.graphics.Path.Direction.CW)
+                            else -> addRect(target, android.graphics.Path.Direction.CW)
+                        }
+                    }
+                    val save = canvas.save()
+                    canvas.clipPath(path)
+                    canvas.drawBitmap(photo,src,target,paint)
+                    canvas.restoreToCount(save)
+                    photo.recycle()
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME,"SNAPFRAME_${System.currentTimeMillis()}.jpg")
+                    put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg")
+                    if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/SnapFrame")
+                }
+                val output = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values)
+                if (output != null) {
+                    context.contentResolver.openOutputStream(output)?.use { result.compress(Bitmap.CompressFormat.JPEG,95,it) }
+                }
+                result.recycle()
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ onReplace(active) }, Modifier.weight(1f)) { Text("REPLACE PHOTO") }
+                OutlinedButton({ holes.add(PhotoHole(.1f,.1f,.9f,.3f,selectedShape)); notice = "Space added" }, Modifier.weight(1f)) { Text("ADD SPACE") }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                HoleShape.entries.forEach { shape ->
+                    FilterChip(selectedShape == shape, {
+                        selectedShape = shape
+                        if (active in holes.indices) holes[active] = holes[active].copy(shape = shape)
+                    }, label = { Text(shape.name) })
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({
+                    if (active in holes.indices) {
+                        holes.removeAt(active)
+                        active = active.coerceAtMost(holes.lastIndex.coerceAtLeast(0))
+                        notice = "Space deleted"
+                    }
+                }, Modifier.weight(1f)) { Text("DELETE SPACE") }
+                OutlinedButton({ onSave(holes.toList()); notice = "Template saved" }, Modifier.weight(1f)) { Text("SAVE TEMPLATE") }
+            }
+            if (notice.isNotEmpty()) Text(notice, Modifier.fillMaxWidth(), color = Gold, textAlign = TextAlign.Center)
+            Button(onExport, Modifier.fillMaxWidth().padding(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Velvet)) {
+                Text("SAVE FINISHED PHOTO")
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+    Canvas(modifier) {
+        val base = when (template.id) {
+            "minimal" -> Color.White
+            "celebration" -> Color(0xFF8F1739)
+            else -> DarkBurgundy
+        }
+        drawRect(base)
+        image?.let { drawImage(it.asImageBitmap(), dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())) }
+        template.holes.forEachIndexed { index, hole ->
+            val topLeft = androidx.compose.ui.geometry.Offset(size.width * hole.left, size.height * hole.top)
+            val extent = androidx.compose.ui.geometry.Size(size.width * (hole.right - hole.left), size.height * (hole.bottom - hole.top))
+            drawRect(Color(0xAA271522), topLeft, extent)
+            drawRect(Gold.copy(alpha = .85f), topLeft, extent, style = Stroke(2.dp.toPx()))
+            drawCircle(Gold, radius = 7.dp.toPx(), center = topLeft + androidx.compose.ui.geometry.Offset(10.dp.toPx(), 10.dp.toPx()))
+        }
     }
 }
